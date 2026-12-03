@@ -1,0 +1,166 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, "feature/**", "release/**", "hotfix/**", "ai/**", "arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Test the pinned package, never a neighboring development checkout.
+env:
+  AGORA_SKIP_SIBLING: "1"
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+jobs:
+  ci-static:
+    name: Static Gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: ./.github/actions/setup-zig
+        with:
+          cache-key: static
+      - name: Run static checks
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -o pipefail
+          chmod +x ./zigw scripts/*.sh scripts/*.py
+          : > ci-output.log
+          {
+            set -eu
+            python3 scripts/lint_zig017.py src build.zig
+            python3 scripts/check_boundaries.py src
+            python3 scripts/check-docs.py
+            bash scripts/gitflow.sh --self-test
+            if [[ "$EVENT_NAME" == "pull_request" ]]; then
+              bash scripts/gitflow.sh --check-pr-base "$BASE_REF" "$HEAD_REF"
+            fi
+            ./zigw fmt --check src/ build.zig build.zig.zon
+            python3 scripts/arena_dispatch.py --dry-run
+          } 2>&1 | tee ci-output.log
+      - uses: ./.github/actions/publish-summary
+        if: always()
+        with:
+          title: Static gates output
+          job-name: Static Gates
+          log-files: ci-output.log
+
+  linux:
+    name: Linux (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: ./.github/actions/setup-zig
+      - name: Install SPIR-V validator and headless Vulkan toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends spirv-tools mesa-vulkan-drivers xvfb
+      - name: Run Linux gate (including spirv-val) and build matrix
+        shell: bash
+        run: |
+          set -o pipefail
+          chmod +x ./zigw scripts/*.sh scripts/*.py
+          : > ci-output.log
+          {
+            bash scripts/gate.sh && ./zigw full-test
+          } 2>&1 | tee ci-output.log
+      - uses: ./.github/actions/publish-summary
+        if: always()
+        with:
+          title: Linux CI output
+          job-name: Linux (Ubuntu 24.04)
+          log-files: ci-output.log
+
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-zig
+      - name: Format, full test matrix, and SPIR-V shaders
+        shell: bash
+        run: |
+          set -o pipefail
+          chmod +x ./zigw
+          : > ci-output.log
+          {
+            ./zigw fmt --check src/ build.zig build.zig.zon && ./zigw full-test
+          } 2>&1 | tee ci-output.log
+      - uses: ./.github/actions/publish-summary
+        if: always()
+        with:
+          title: macOS CI output
+          job-name: macOS (arm64)
+          log-files: ci-output.log
+
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: ./.github/actions/setup-zig
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Lint, format, test matrix, and shaders
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Remove-Item ci-output.log -ErrorAction SilentlyContinue
+          python scripts/lint_zig017.py src build.zig 2>&1 | Tee-Object -FilePath ci-output.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_boundaries.py src 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-docs.py 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig fmt --check src/ build.zig build.zig.zon 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build test --summary all 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build test -Doptimize=ReleaseFast --summary all 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build test -Doptimize=ReleaseSmall --summary all 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build shaders --summary all 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: ./.github/actions/publish-summary
+        if: always()
+        with:
+          title: Windows CI output
+          job-name: Windows (x86_64)
+          log-files: ci-output.log

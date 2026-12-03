@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Zelos contribution workflow
+    url: https://github.com/umiturtle/Zelos/blob/main/AGENTS.md
+    about: Read the issue-driven development and review requirements before contributing.

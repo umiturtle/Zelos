@@ -1,0 +1,39 @@
+{
+  "max_lines": 800,
+  "root_imports": [
+    "std",
+    "builtin",
+    "agora_core",
+    "zelos_scene",
+    "zelos_text",
+    "zelos_draw",
+    "zelos_shaders",
+    "zelos_backend"
+  ],
+  "dag": {
+    "scene": ["std", "builtin", "agora_core"],
+    "text": ["std", "builtin", "agora_core"],
+    "shaders": ["std", "builtin", "agora_core"],
+    "draw": ["std", "builtin", "agora_core", "scene", "text", "zelos_scene", "zelos_text"],
+    "backend": ["std", "builtin", "agora_core", "draw", "zelos_draw", "sdl3"]
+  },
+  "aliases": {
+    "zelos_scene": "scene",
+    "zelos_text": "text",
+    "zelos_draw": "draw",
+    "zelos_shaders": "shaders",
+    "zelos_backend": "backend"
+  },
+  "backend_only_tokens": ["sdl3", "SDL_"],
+  "forbidden_tokens": [
+    "nle_core",
+    "nle_capi",
+    "waveform",
+    "video_nv12",
+    "zts_",
+    "tauri",
+    "webkit",
+    "webview2",
+    "gtk"
+  ]
+}
