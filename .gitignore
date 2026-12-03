@@ -1,8 +1,17 @@
+# Zig build artifacts
 .zig-cache/
 zig-out/
-.jj/
+zig-pkg/
+
+# Python
 __pycache__/
 *.pyc
+
+# Jujutsu working data
+.jj/
+
+# Notebook / editor / OS scratch
+.ipynb_checkpoints/
+claude-run.json
 *.log
 .DS_Store
-claude-run.json
