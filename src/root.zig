@@ -3,14 +3,16 @@ const std = @import("std");
 
 pub const agora_core = @import("agora_core");
 pub const scene = @import("zelos_scene");
+pub const layout = @import("zelos_layout");
 pub const text = @import("zelos_text");
 pub const draw = @import("zelos_draw");
 pub const shaders = @import("zelos_shaders");
+pub const input = @import("zelos_input");
 pub const backend = @import("zelos_backend");
 
 pub const version = std.SemanticVersion{
     .major = 0,
-    .minor = 1,
+    .minor = 2,
     .patch = 0,
 };
 
@@ -18,12 +20,39 @@ const testing = std.testing;
 
 test "zelos facade exposes version and shader ABI contract" {
     try testing.expectEqual(@as(usize, 0), version.major);
-    try testing.expectEqual(@as(usize, 1), version.minor);
+    try testing.expectEqual(@as(usize, 2), version.minor);
     try testing.expectEqual(@as(usize, 0), version.patch);
     try testing.expectEqual(@sizeOf(agora_core.QuadInstance), shaders.quad_instance_binding.stride_bytes);
     try testing.expectEqual(@sizeOf(agora_core.ClipRect), shaders.clip_rect_binding.stride_bytes);
     try testing.expectEqual(@as(u32, 2), shaders.vs_storage_buffers);
     try testing.expectEqual(@as(u32, 1), shaders.fs_samplers);
+}
+
+test "facade layout feeds scene rectangles to draw" {
+    const a = testing.allocator;
+    var tree: scene.SlotTree = .empty;
+    defer tree.deinit(a);
+    const root = try tree.createNode(a, .{});
+    const child = try tree.createNode(a, .{
+        .parent = root,
+        .style = .{ .background = agora_core.Color.white },
+    });
+    var engine: layout.Layout = .init(a, &tree);
+    defer engine.deinit();
+    try engine.setStyle(root, .{ .justify_content = .end });
+    try engine.setStyle(child, .{ .width = .{ .px = 25 } });
+    const viewport = scene.Rect.init(0, 0, 100, 20);
+    try testing.expectEqual(2, try engine.computeLayout(viewport));
+
+    var visible: std.ArrayList(scene.VisibleNode) = .empty;
+    defer visible.deinit(a);
+    var list = draw.DrawList.init();
+    defer list.deinit(a);
+    list.resetWithClip(draw.clipFromSceneRect(viewport));
+    _ = try list.emitScene(a, &tree, viewport, &visible);
+    list.finalize();
+    try testing.expectEqual(1, list.opaqueQuads().len);
+    try testing.expectEqual([4]f32{ 75, 0, 25, 20 }, list.opaqueQuads()[0].rect);
 }
 
 test "Phase 1 E2E: scene -> text -> draw -> headless runs 10 steady-state frames with 0 allocs and 0 leaks" {

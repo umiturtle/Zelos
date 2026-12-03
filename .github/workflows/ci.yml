@@ -81,14 +81,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends spirv-tools mesa-vulkan-drivers xvfb
-      - name: Run Linux gate (including spirv-val) and build matrix
+      - name: Run Linux gate (including spirv-val), build matrix, and 120Hz bench
         shell: bash
         run: |
           set -o pipefail
           chmod +x ./zigw scripts/*.sh scripts/*.py
           : > ci-output.log
           {
-            bash scripts/gate.sh && ./zigw full-test
+            bash scripts/gate.sh && ./zigw full-test && ./zigw build bench -Doptimize=ReleaseFast
           } 2>&1 | tee ci-output.log
       - uses: ./.github/actions/publish-summary
         if: always()

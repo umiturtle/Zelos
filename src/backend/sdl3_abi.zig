@@ -149,6 +149,18 @@ pub const GPUBufferRegion = extern struct {
     size: u32,
 };
 
+/// `SDL_GPUBufferLocation`: 16 bytes on 64-bit targets (pointer + Uint32).
+pub const GPUBufferLocation = extern struct {
+    buffer: *GPUBuffer,
+    offset: u32 = 0,
+};
+
+/// `SDL_GPUTextureSamplerBinding`: two pointers (16 bytes on 64-bit targets).
+pub const GPUTextureSamplerBinding = extern struct {
+    texture: *GPUTexture,
+    sampler: *GPUSampler,
+};
+
 pub const GPUColorTargetInfo = extern struct {
     texture: *GPUTexture,
     mip_level: u32 = 0,
@@ -209,6 +221,64 @@ pub const DrawGPUPrimitivesFn = *const fn (
     first_instance: u32,
 ) callconv(.c) void;
 
+// Transfer, copy, render-state, and bind entry points added for the frame encoder.
+pub const CreateGPUTransferBufferFn = *const fn (
+    device: *GPUDevice,
+    create_info: *const GPUTransferBufferCreateInfo,
+) callconv(.c) ?*GPUTransferBuffer;
+
+pub const ReleaseGPUTransferBufferFn = *const fn (device: *GPUDevice, buffer: *GPUTransferBuffer) callconv(.c) void;
+
+pub const MapGPUTransferBufferFn = *const fn (
+    device: *GPUDevice,
+    buffer: *GPUTransferBuffer,
+    cycle: bool,
+) callconv(.c) ?*anyopaque;
+
+pub const UnmapGPUTransferBufferFn = *const fn (device: *GPUDevice, buffer: *GPUTransferBuffer) callconv(.c) void;
+
+pub const BeginGPUCopyPassFn = *const fn (cmd: *GPUCommandBuffer) callconv(.c) ?*GPUCopyPass;
+
+pub const EndGPUCopyPassFn = *const fn (pass: *GPUCopyPass) callconv(.c) void;
+
+pub const UploadToGPUBufferFn = *const fn (
+    pass: *GPUCopyPass,
+    source: *const GPUTransferBufferLocation,
+    destination: *const GPUBufferRegion,
+    cycle: bool,
+) callconv(.c) void;
+
+pub const CopyGPUBufferToBufferFn = *const fn (
+    pass: *GPUCopyPass,
+    source: *const GPUBufferLocation,
+    destination: *const GPUBufferLocation,
+    size: u32,
+    cycle: bool,
+) callconv(.c) void;
+
+pub const SetGPUViewportFn = *const fn (pass: *GPURenderPass, viewport: *const GPUViewport) callconv(.c) void;
+
+pub const SetGPUScissorFn = *const fn (pass: *GPURenderPass, scissor: *const Rect) callconv(.c) void;
+
+pub const BindGPUGraphicsPipelineFn = *const fn (
+    pass: *GPURenderPass,
+    pipeline: *GPUGraphicsPipeline,
+) callconv(.c) void;
+
+pub const BindGPUVertexStorageBuffersFn = *const fn (
+    pass: *GPURenderPass,
+    first_slot: u32,
+    buffers: [*]const *GPUBuffer,
+    num_bindings: u32,
+) callconv(.c) void;
+
+pub const BindGPUFragmentSamplersFn = *const fn (
+    pass: *GPURenderPass,
+    first_slot: u32,
+    bindings: [*]const GPUTextureSamplerBinding,
+    num_bindings: u32,
+) callconv(.c) void;
+
 /// Dispatch table populated dynamically when an SDL3 GPU driver is loaded.
 pub const GpuVTable = struct {
     create_device: ?CreateGPUDeviceFn = null,
@@ -222,7 +292,21 @@ pub const GpuVTable = struct {
     begin_render_pass: ?BeginGPURenderPassFn = null,
     end_render_pass: ?EndGPURenderPassFn = null,
     draw_primitives: ?DrawGPUPrimitivesFn = null,
+    create_transfer_buffer: ?CreateGPUTransferBufferFn = null,
+    release_transfer_buffer: ?ReleaseGPUTransferBufferFn = null,
+    map_transfer_buffer: ?MapGPUTransferBufferFn = null,
+    unmap_transfer_buffer: ?UnmapGPUTransferBufferFn = null,
+    begin_copy_pass: ?BeginGPUCopyPassFn = null,
+    end_copy_pass: ?EndGPUCopyPassFn = null,
+    upload_to_buffer: ?UploadToGPUBufferFn = null,
+    copy_buffer_to_buffer: ?CopyGPUBufferToBufferFn = null,
+    set_viewport: ?SetGPUViewportFn = null,
+    set_scissor: ?SetGPUScissorFn = null,
+    bind_pipeline: ?BindGPUGraphicsPipelineFn = null,
+    bind_vertex_storage_buffers: ?BindGPUVertexStorageBuffersFn = null,
+    bind_fragment_samplers: ?BindGPUFragmentSamplersFn = null,
 
+    /// True when every function pointer required by `GpuBackend` is bound.
     pub fn isComplete(self: *const GpuVTable) bool {
         return self.create_device != null and
             self.destroy_device != null and
@@ -234,7 +318,20 @@ pub const GpuVTable = struct {
             self.release_buffer != null and
             self.begin_render_pass != null and
             self.end_render_pass != null and
-            self.draw_primitives != null;
+            self.draw_primitives != null and
+            self.create_transfer_buffer != null and
+            self.release_transfer_buffer != null and
+            self.map_transfer_buffer != null and
+            self.unmap_transfer_buffer != null and
+            self.begin_copy_pass != null and
+            self.end_copy_pass != null and
+            self.upload_to_buffer != null and
+            self.copy_buffer_to_buffer != null and
+            self.set_viewport != null and
+            self.set_scissor != null and
+            self.bind_pipeline != null and
+            self.bind_vertex_storage_buffers != null and
+            self.bind_fragment_samplers != null;
     }
 };
 
@@ -256,6 +353,14 @@ test "sdl3_abi: extern structs have C-compatible sizes and zero-init VTable is i
     try testing.expectEqual(@as(usize, 16), @sizeOf(Rect));
     try testing.expectEqual(@as(usize, 24), @sizeOf(GPUViewport));
     try testing.expectEqual(@as(usize, 12), @sizeOf(GPUBufferCreateInfo));
+    try testing.expectEqual(@as(usize, 12), @sizeOf(GPUTransferBufferCreateInfo));
+    try testing.expectEqual(@as(usize, 16), @sizeOf(GPUTransferBufferLocation));
+    try testing.expectEqual(@as(usize, 16), @sizeOf(GPUBufferRegion));
+    try testing.expectEqual(@as(usize, 16), @sizeOf(GPUBufferLocation));
+    try testing.expectEqual(@as(usize, 16), @sizeOf(GPUTextureSamplerBinding));
+    try testing.expectEqual(@as(usize, 64), @sizeOf(GPUColorTargetInfo));
+    try testing.expectEqual(@as(usize, 0), @offsetOf(GPUTextureSamplerBinding, "texture"));
+    try testing.expectEqual(@as(usize, 8), @offsetOf(GPUTextureSamplerBinding, "sampler"));
     const empty_vt: GpuVTable = .{};
     try testing.expect(!empty_vt.isComplete());
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # zigw — resolve Zig 0.17.1 from PATH, a toolchain cache, or a PyPI wheel.
-#   ./zigw quick-test   # direct zig test across all 6 Zelos modules (Debug)
+#   ./zigw quick-test   # direct zig test across all 7 Zelos modules (Debug)
 #   ./zigw full-test    # build tests in Debug, ReleaseFast, ReleaseSmall + shaders
 #   ./zigw zig-path     # print resolved Zig binary
 #   ./zigw <args...>    # passthrough to Zig
@@ -113,8 +113,16 @@ case "${1:-}" in
     AGORA_CORE="${AGORA_DIR}/src/core/root.zig"
     echo "[zigw] quick-test (agora_core=${AGORA_CORE})" >&2
     "$ZIG_BIN" test --dep agora_core -Mroot=src/scene/root.zig -Magora_core="$AGORA_CORE" "$@"
+    "$ZIG_BIN" test --dep agora_core --dep zelos_scene \
+      -Mroot=src/layout/root.zig \
+      -Magora_core="$AGORA_CORE" \
+      --dep agora_core -Mzelos_scene=src/scene/root.zig "$@"
     "$ZIG_BIN" test --dep agora_core -Mroot=src/text/root.zig -Magora_core="$AGORA_CORE" "$@"
     "$ZIG_BIN" test --dep agora_core -Mroot=src/shaders/root.zig -Magora_core="$AGORA_CORE" "$@"
+    "$ZIG_BIN" test --dep agora_core --dep zelos_scene \
+      -Mroot=src/input/root.zig \
+      -Magora_core="$AGORA_CORE" \
+      --dep agora_core -Mzelos_scene=src/scene/root.zig "$@"
     "$ZIG_BIN" test --dep agora_core --dep zelos_scene --dep zelos_text \
       -Mroot=src/draw/root.zig \
       -Magora_core="$AGORA_CORE" \
@@ -126,14 +134,16 @@ case "${1:-}" in
       --dep agora_core --dep zelos_scene --dep zelos_text -Mzelos_draw=src/draw/root.zig \
       --dep agora_core -Mzelos_scene=src/scene/root.zig \
       --dep agora_core -Mzelos_text=src/text/root.zig "$@"
-    exec "$ZIG_BIN" test --dep agora_core --dep zelos_scene --dep zelos_text --dep zelos_draw --dep zelos_shaders --dep zelos_backend \
+    exec "$ZIG_BIN" test --dep agora_core --dep zelos_scene --dep zelos_text --dep zelos_draw --dep zelos_shaders --dep zelos_input --dep zelos_backend --dep zelos_layout \
       -Mroot=src/root.zig \
       -Magora_core="$AGORA_CORE" \
       --dep agora_core -Mzelos_scene=src/scene/root.zig \
       --dep agora_core -Mzelos_text=src/text/root.zig \
       --dep agora_core --dep zelos_scene --dep zelos_text -Mzelos_draw=src/draw/root.zig \
       --dep agora_core -Mzelos_shaders=src/shaders/root.zig \
-      --dep agora_core --dep zelos_draw -Mzelos_backend=src/backend/root.zig "$@"
+      --dep agora_core --dep zelos_scene -Mzelos_input=src/input/root.zig \
+      --dep agora_core --dep zelos_draw -Mzelos_backend=src/backend/root.zig \
+      --dep agora_core --dep zelos_scene -Mzelos_layout=src/layout/root.zig "$@"
     ;;
   full-test)
     shift
