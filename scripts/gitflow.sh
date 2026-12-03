@@ -6,8 +6,10 @@
 #
 #   scripts/gitflow.sh                 # classify the current branch (git, or jj bookmark)
 #   scripts/gitflow.sh --check NAME    # validate one name (exit 1 when invalid)
-#   scripts/gitflow.sh --check-pr-base BASE HEAD  # validate a PR base <- head pair (exit 1 when invalid)
-#   scripts/gitflow.sh --self-test     # run the naming table (used by gate.sh / CI)
+#   scripts/gitflow.sh --check-pr-base BASE HEAD   # validate a PR base <- head pair (exit 1 when invalid)
+#   scripts/gitflow.sh --check-pr-issue HEAD [BODY] # validate Issue reference in PR body (or $PR_BODY)
+#   scripts/gitflow.sh --self-test     # run the naming, PR base, and issue tables (used by gate.sh / CI)
+#   scripts/gitflow.sh --init          # write gitflow keys to .git/config (non-destructive)
 
 set -euo pipefail
 
@@ -66,6 +68,47 @@ print_pr_base() {
     fi
 }
 
+pr_issue_ok() {
+    local head=$1
+    local body=${2:-${PR_BODY:-}}
+    case "$head" in
+        release/*|main|develop)
+            return 0 ;;
+    esac
+    local lower
+    local re='(^|[^a-z0-9_])(closes|fixes|resolves|refs)[[:space:]]+#[0-9]+'
+    lower=$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')
+    [[ "$lower" =~ $re ]]
+}
+
+print_pr_issue() {
+    local head=$1
+    local body=${2:-${PR_BODY:-}}
+    case "$head" in
+        release/*|main|develop)
+            printf 'OK PR issue link (exempt: %s)\n' "$head"
+            return 0 ;;
+    esac
+    if pr_issue_ok "$head" "$body"; then
+        printf 'OK PR issue link (%s)\n' "$head"
+    else
+        echo "MISSING PR issue link for $head: body must include 'Closes #<issue>', 'Fixes #<issue>', 'Resolves #<issue>', or 'Refs #<issue>'" >&2
+        return 1
+    fi
+}
+
+init_config() {
+    git config gitflow.branch.master main
+    git config gitflow.branch.develop develop
+    git config gitflow.prefix.feature feature/
+    git config gitflow.prefix.release release/
+    git config gitflow.prefix.hotfix hotfix/
+    git config gitflow.prefix.support support/
+    git config gitflow.prefix.versiontag v
+    echo "OK gitflow config written to .git/config (compatible with the git flow tool)"
+    echo "   master=main develop=develop feature/=feature/ release/=release/ hotfix/=hotfix/"
+}
+
 self_test() {
     local ok=(
         "main" "develop"
@@ -111,7 +154,40 @@ self_test() {
             return 1
         fi
     done
-    echo "OK gitflow names=${#ok[@]} rejected=${#bad[@]} bases=${#ok_pairs[@]} base-rejected=${#bad_pairs[@]}"
+    local saved_body=${PR_BODY:-}
+    PR_BODY=""
+    local ok_issues=(
+        "feature/x|Closes #12"
+        "feature/x|summary\n\nfixes #42"
+        "ai/worker|Resolves #7"
+        "arena/session|Refs #9"
+        "hotfix/0.2.1|Fixes #101"
+        "release/0.2.1|"
+        "main|"
+        "develop|"
+    )
+    local bad_issues=(
+        "feature/x|"
+        "feature/x|Closes #<issue>"
+        "ai/worker|no issue link here"
+        "arena/session|xcloses #1"
+    )
+    local item body
+    for item in "${ok_issues[@]}"; do
+        IFS='|' read -r head body <<<"$item"
+        body=$(printf '%b' "$body")
+        pr_issue_ok "$head" "$body" || { PR_BODY=$saved_body; echo "FAIL: expected valid PR issue link: $item" >&2; return 1; }
+    done
+    for item in "${bad_issues[@]}"; do
+        IFS='|' read -r head body <<<"$item"
+        if pr_issue_ok "$head" "$body" 2>/dev/null; then
+            PR_BODY=$saved_body
+            echo "FAIL: expected invalid PR issue link: $item" >&2
+            return 1
+        fi
+    done
+    PR_BODY=$saved_body
+    echo "OK gitflow names=${#ok[@]} rejected=${#bad[@]} bases=${#ok_pairs[@]} base-rejected=${#bad_pairs[@]} issues=${#ok_issues[@]} issue-rejected=${#bad_issues[@]}"
 }
 
 current_branch() {
@@ -129,10 +205,15 @@ usage_names="main | develop | feature/<slug> | release/<x.y.z> | hotfix/<x.y.z> 
 case "${1:-}" in
     --self-test)
         self_test ;;
+    --init)
+        init_config ;;
     --check-pr-base)
         base=${2:?usage: gitflow.sh --check-pr-base <base> <head>}
         head=${3:?usage: gitflow.sh --check-pr-base <base> <head>}
         print_pr_base "$base" "$head" ;;
+    --check-pr-issue)
+        head=${2:?usage: gitflow.sh --check-pr-issue <head> [pr_body]}
+        print_pr_issue "$head" "${3:-}" ;;
     --check)
         name=${2:?usage: gitflow.sh --check <branch-name>}
         if info=$(classify "$name"); then
@@ -154,6 +235,6 @@ case "${1:-}" in
             exit 1
         fi ;;
     *)
-        echo "usage: gitflow.sh [--check NAME] [--check-pr-base BASE HEAD] [--self-test]" >&2
+        echo "usage: gitflow.sh [--check NAME] [--check-pr-base BASE HEAD] [--check-pr-issue HEAD [BODY]] [--self-test] [--init]" >&2
         exit 2 ;;
 esac
