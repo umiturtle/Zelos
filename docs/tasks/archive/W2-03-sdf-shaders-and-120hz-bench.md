@@ -1,7 +1,7 @@
 # Task W2-03: Anti-Aliased SDF Vulkan 1.2 SPIR-V Shaders + `zig build bench` 120Hz Benchmark
 
 - **Issue**: #5
-- **Status**: review
+- **Status**: done
 - **Branch**: feature/sdf-shaders-and-120hz-bench
 - **Scope**: src/shaders/, src/bench_main.zig, build.zig, .github/workflows/ci.yml
 - **Author**: Claude Code (ArenaAPI)

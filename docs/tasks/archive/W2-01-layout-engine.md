@@ -1,7 +1,7 @@
 # Task W2-01: PureZig Flexbox / Box-Model Layout Engine
 
 - **Issue**: #3
-- **Status**: review
+- **Status**: done
 - **Branch**: feature/layout-engine
 - **Scope**: `src/layout/`, scene invalidation, facade and build/test wiring
 - **Author**: Claude Code (ArenaAPI)
