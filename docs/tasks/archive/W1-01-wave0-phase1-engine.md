@@ -1,7 +1,7 @@
 # Task W1-01: Zelos Wave 0 Foundation and Phase 1 Engine
 
 - **Issue**: #1, #2
-- **Status**: review
+- **Status**: done
 - **Branch**: feature/wave0-phase1-engine
 - **Scope**: build files, zigw, src/, scripts/, .github/, docs/, colab/
 - **Author**: AGY
@@ -14,7 +14,7 @@
 - [x] Both PureZig shaders use the declared descriptor bindings and pass `spirv-val --target-env vulkan1.2`.
 - [x] The headless integration test builds and submits ten steady-state frames under `ZeroAllocGuard` with no allocations or leaks.
 - [x] Local Linux gate, quick-test, full-test, formatting, and Arena dispatch dry-run pass.
-- [ ] Hosted Linux, macOS, and Windows CI jobs are green before merge.
+- [x] Hosted Linux, macOS, and Windows CI jobs are green before merge.
 
 ## Current State
 
