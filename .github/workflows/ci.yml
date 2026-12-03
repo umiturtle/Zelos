@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, develop, "feature/**", "release/**", "hotfix/**", "ai/**", "arena/**"]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 concurrency:
@@ -39,6 +40,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -o pipefail
           chmod +x ./zigw scripts/*.sh scripts/*.py
@@ -51,6 +53,7 @@ jobs:
             bash scripts/gitflow.sh --self-test
             if [[ "$EVENT_NAME" == "pull_request" ]]; then
               bash scripts/gitflow.sh --check-pr-base "$BASE_REF" "$HEAD_REF"
+              bash scripts/gitflow.sh --check-pr-issue "$HEAD_REF"
             fi
             ./zigw fmt --check src/ build.zig build.zig.zon
             python3 scripts/arena_dispatch.py --dry-run
