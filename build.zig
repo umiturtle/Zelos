@@ -99,6 +99,29 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(unit_tests).step);
     }
 
+    // End-to-end 120Hz benchmark: `zig build bench -Doptimize=ReleaseFast`.
+    const bench_exe = b.addExecutable(.{
+        .name = "zelos_bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/bench_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .link_libc = false,
+            .imports = &.{
+                .{ .name = "agora_core", .module = agora_core },
+                .{ .name = "zelos_scene", .module = scene_mod },
+                .{ .name = "zelos_text", .module = text_mod },
+                .{ .name = "zelos_draw", .module = draw_mod },
+                .{ .name = "zelos_backend", .module = backend_mod },
+            },
+        }),
+    });
+    const bench_step = b.step("bench", "Run the SlotTree -> GlyphCache -> DrawList -> HeadlessBackend 120Hz benchmark");
+    const bench_run = b.addRunArtifact(bench_exe);
+    bench_run.has_side_effects = true;
+    bench_step.dependOn(&bench_run.step);
+
     // PureZig SPIR-V shaders. Zig 0.17.1 requires the self-hosted SPIR-V
     // backend here: `.use_llvm = false` never segfaults on spirv32-vulkan.
     const shaders_step = b.step("shaders", "Compile PureZig SPIR-V shaders into zig-out/shaders");
