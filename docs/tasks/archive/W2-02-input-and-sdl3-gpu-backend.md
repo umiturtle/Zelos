@@ -1,7 +1,7 @@
 # Task W2-02: PureZig Input Router + SDL3 GPU Command Encoder Backend
 
 - **Issue**: #4
-- **Status**: review
+- **Status**: done
 - **Branch**: feature/input-and-sdl3-gpu-backend
 - **Scope**: src/input/, src/backend/
 - **Author**: Claude Code (ArenaAPI)

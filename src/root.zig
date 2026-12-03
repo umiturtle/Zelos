@@ -12,7 +12,7 @@ pub const backend = @import("zelos_backend");
 
 pub const version = std.SemanticVersion{
     .major = 0,
-    .minor = 1,
+    .minor = 2,
     .patch = 0,
 };
 
@@ -20,7 +20,7 @@ const testing = std.testing;
 
 test "zelos facade exposes version and shader ABI contract" {
     try testing.expectEqual(@as(usize, 0), version.major);
-    try testing.expectEqual(@as(usize, 1), version.minor);
+    try testing.expectEqual(@as(usize, 2), version.minor);
     try testing.expectEqual(@as(usize, 0), version.patch);
     try testing.expectEqual(@sizeOf(agora_core.QuadInstance), shaders.quad_instance_binding.stride_bytes);
     try testing.expectEqual(@sizeOf(agora_core.ClipRect), shaders.clip_rect_binding.stride_bytes);
