@@ -19,7 +19,7 @@ bash scripts/gitflow.sh --self-test
 echo "[5/7] zig fmt --check..."
 ./zigw fmt --check src/ build.zig build.zig.zon
 
-echo "[6/7] direct zig test (all 6 Zelos modules)..."
+echo "[6/7] direct zig test (all 7 Zelos modules)..."
 ./zigw quick-test
 
 echo "[7/7] PureZig SPIR-V shaders + spirv-val (vulkan1.2)..."

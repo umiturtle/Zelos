@@ -8,10 +8,12 @@
     "zelos_text",
     "zelos_draw",
     "zelos_shaders",
-    "zelos_backend"
+    "zelos_backend",
+    "zelos_layout"
   ],
   "dag": {
     "scene": ["std", "builtin", "agora_core"],
+    "layout": ["std", "builtin", "agora_core", "zelos_scene"],
     "text": ["std", "builtin", "agora_core"],
     "shaders": ["std", "builtin", "agora_core"],
     "draw": ["std", "builtin", "agora_core", "scene", "text", "zelos_scene", "zelos_text"],
@@ -19,6 +21,7 @@
   },
   "aliases": {
     "zelos_scene": "scene",
+    "zelos_layout": "layout",
     "zelos_text": "text",
     "zelos_draw": "draw",
     "zelos_shaders": "shaders",
