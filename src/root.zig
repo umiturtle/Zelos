@@ -7,6 +7,7 @@ pub const layout = @import("zelos_layout");
 pub const text = @import("zelos_text");
 pub const draw = @import("zelos_draw");
 pub const shaders = @import("zelos_shaders");
+pub const input = @import("zelos_input");
 pub const backend = @import("zelos_backend");
 
 pub const version = std.SemanticVersion{
