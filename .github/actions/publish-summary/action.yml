@@ -1,0 +1,31 @@
+name: Publish Check Run summary
+description: Mirror a CI log into its Check Run and Step Summary.
+inputs:
+  title:
+    description: Summary title.
+    required: true
+  job-name:
+    description: Workflow job display name.
+    required: true
+  log-files:
+    description: Comma-separated workspace log file names.
+    required: false
+    default: ci-output.log
+runs:
+  using: composite
+  steps:
+    - uses: actions/github-script@v7
+      env:
+        SUMMARY_TITLE: ${{ inputs.title }}
+        SUMMARY_JOB_NAME: ${{ inputs.job-name }}
+        SUMMARY_LOG_FILES: ${{ inputs.log-files }}
+      with:
+        script: |
+          const { publishCheckRunSummary } = require('./scripts/publish-check-run-summary.js');
+          const logs = (process.env.SUMMARY_LOG_FILES || '').split(',').map((s) => s.trim()).filter(Boolean);
+          await publishCheckRunSummary({
+            github, context, core,
+            title: process.env.SUMMARY_TITLE,
+            jobName: process.env.SUMMARY_JOB_NAME,
+            logFiles: logs,
+          });

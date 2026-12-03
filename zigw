@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# zigw — resolve Zig 0.17.1 from PATH, a toolchain cache, or a PyPI wheel.
+#   ./zigw quick-test   # direct zig test across all 6 Zelos modules (Debug)
+#   ./zigw full-test    # build tests in Debug, ReleaseFast, ReleaseSmall + shaders
+#   ./zigw zig-path     # print resolved Zig binary
+#   ./zigw <args...>    # passthrough to Zig
+
+ZIG_VERSION=0.17.1
+LEGACY_FALLBACK_DIR="/tmp/zui-toolchains/zig-${ZIG_VERSION}"
+FALLBACK_DIR="${ZIG_TOOLCHAIN_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/umiturtle-zig}/zig-${ZIG_VERSION}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+find_zig() {
+  local candidate
+  for candidate in "$(command -v zig || true)" "$LEGACY_FALLBACK_DIR/ziglang/zig" "$FALLBACK_DIR/ziglang/zig"; do
+    if [[ -n "$candidate" && -x "$candidate" && "$("$candidate" version 2>/dev/null)" == "$ZIG_VERSION" ]]; then
+      (cd "$(dirname "$candidate")" && printf '%s/%s\n' "$PWD" "$(basename "$candidate")")
+      return
+    fi
+  done
+  return 1
+}
+
+install_zig_fast() {
+  echo "[zigw] Bootstrapping Zig ${ZIG_VERSION} via PyPI wheel..." >&2
+  mkdir -p "$FALLBACK_DIR"
+  python3 - "$ZIG_VERSION" "$FALLBACK_DIR" << 'PY'
+import hashlib, json, os, platform, sys, tempfile, urllib.request, zipfile
+ver, dst = sys.argv[1], sys.argv[2]
+sys_name, machine = platform.system().lower(), platform.machine().lower()
+if machine in ("amd64", "x86_64"):
+    arch = "x86_64"
+elif machine in ("aarch64", "arm64"):
+    arch = "arm64" if sys_name == "darwin" else "aarch64"
+else:
+    raise RuntimeError(f"Unsupported architecture: {machine}")
+platform_tag = {"linux": "manylinux", "darwin": "macosx"}.get(sys_name)
+if platform_tag is None:
+    raise RuntimeError(f"Install Zig {ver} on PATH for {sys_name}")
+with urllib.request.urlopen(f"https://pypi.org/pypi/ziglang/{ver}/json", timeout=20) as response:
+    data = json.load(response)
+wheels = [f for f in data["urls"] if platform_tag in f["filename"] and f["filename"].endswith(f"_{arch}.whl")]
+if not wheels:
+    raise RuntimeError(f"No ziglang wheel found for {ver} {sys_name}/{machine}")
+with tempfile.NamedTemporaryFile(suffix=".whl", delete=False) as tf:
+    whl = tf.name
+try:
+    wheel = wheels[0]
+    sha256 = hashlib.sha256()
+    with urllib.request.urlopen(wheel["url"], timeout=30) as response, open(whl, "wb") as f:
+        while chunk := response.read(1024 * 1024):
+            f.write(chunk)
+            sha256.update(chunk)
+    if sha256.hexdigest() != wheel["digests"]["sha256"]:
+        raise RuntimeError("Zig wheel SHA-256 mismatch")
+    with zipfile.ZipFile(whl) as zf:
+        zf.extractall(dst)
+finally:
+    if os.path.exists(whl):
+        os.remove(whl)
+os.chmod(os.path.join(dst, "ziglang", "zig"), 0o755)
+PY
+}
+
+# Let Zig fetch and verify the package; don't guess its global cache layout
+# or extract archives ourselves. AGORA_ROOT and the sibling are dev overrides.
+resolve_agora_root() {
+  local sibling="${SCRIPT_DIR}/../Agora" hash package_dir
+  if [[ -n "${AGORA_ROOT:-}" ]]; then
+    if [[ -f "${AGORA_ROOT}/src/core/root.zig" ]]; then
+      (cd "$AGORA_ROOT" && pwd)
+      return
+    fi
+    echo "[zigw] WARN: AGORA_ROOT=${AGORA_ROOT} has no src/core/root.zig; ignoring it" >&2
+  fi
+  if [[ "${AGORA_SKIP_SIBLING:-0}" != 1 && -f "$sibling/src/core/root.zig" ]]; then
+    (cd "$sibling" && pwd)
+    return
+  fi
+
+  hash="$(python3 - "${SCRIPT_DIR}/build.zig.zon" <<'PYTHON'
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+pin = re.search(r'\.agora\s*=\s*\.\{[^}]*?\.hash\s*=\s*"([a-zA-Z0-9_.-]+)"', text)
+if not pin or pin[1] in (".", ".."):
+    raise SystemExit("[zigw] ERROR: no valid Agora hash in build.zig.zon")
+print(pin[1])
+PYTHON
+)" || return 1
+  package_dir="${SCRIPT_DIR}/zig-pkg/${hash}"
+  if [[ ! -f "$package_dir/src/core/root.zig" ]]; then
+    echo "[zigw] Fetching the pinned Agora package..." >&2
+    (cd "$SCRIPT_DIR" && ZIG_LOCAL_PKG_DIR="$SCRIPT_DIR/zig-pkg" "$ZIG_BIN" build --fetch) >&2 || return 1
+  fi
+  if [[ ! -f "$package_dir/src/core/root.zig" ]]; then
+    echo "[zigw] ERROR: fetch did not install Agora at ${package_dir}" >&2
+    return 1
+  fi
+  printf '%s\n' "$package_dir"
+}
+
+if ! ZIG_BIN="$(find_zig)"; then
+  install_zig_fast >&2
+  ZIG_BIN="$(find_zig)" || { echo "[zigw] ERROR: Zig ${ZIG_VERSION} is not usable" >&2; exit 1; }
+fi
+
+case "${1:-}" in
+  quick-test)
+    shift
+    AGORA_DIR="$(resolve_agora_root)"
+    cd "$SCRIPT_DIR"
+    AGORA_CORE="${AGORA_DIR}/src/core/root.zig"
+    echo "[zigw] quick-test (agora_core=${AGORA_CORE})" >&2
+    "$ZIG_BIN" test --dep agora_core -Mroot=src/scene/root.zig -Magora_core="$AGORA_CORE" "$@"
+    "$ZIG_BIN" test --dep agora_core -Mroot=src/text/root.zig -Magora_core="$AGORA_CORE" "$@"
+    "$ZIG_BIN" test --dep agora_core -Mroot=src/shaders/root.zig -Magora_core="$AGORA_CORE" "$@"
+    "$ZIG_BIN" test --dep agora_core --dep zelos_scene --dep zelos_text \
+      -Mroot=src/draw/root.zig \
+      -Magora_core="$AGORA_CORE" \
+      --dep agora_core -Mzelos_scene=src/scene/root.zig \
+      --dep agora_core -Mzelos_text=src/text/root.zig "$@"
+    "$ZIG_BIN" test --dep agora_core --dep zelos_draw \
+      -Mroot=src/backend/root.zig \
+      -Magora_core="$AGORA_CORE" \
+      --dep agora_core --dep zelos_scene --dep zelos_text -Mzelos_draw=src/draw/root.zig \
+      --dep agora_core -Mzelos_scene=src/scene/root.zig \
+      --dep agora_core -Mzelos_text=src/text/root.zig "$@"
+    exec "$ZIG_BIN" test --dep agora_core --dep zelos_scene --dep zelos_text --dep zelos_draw --dep zelos_shaders --dep zelos_backend \
+      -Mroot=src/root.zig \
+      -Magora_core="$AGORA_CORE" \
+      --dep agora_core -Mzelos_scene=src/scene/root.zig \
+      --dep agora_core -Mzelos_text=src/text/root.zig \
+      --dep agora_core --dep zelos_scene --dep zelos_text -Mzelos_draw=src/draw/root.zig \
+      --dep agora_core -Mzelos_shaders=src/shaders/root.zig \
+      --dep agora_core --dep zelos_draw -Mzelos_backend=src/backend/root.zig "$@"
+    ;;
+  full-test)
+    shift
+    cd "$SCRIPT_DIR"
+    for opt in Debug ReleaseFast ReleaseSmall; do
+      echo "[zigw] zig build test -Doptimize=${opt}" >&2
+      "$ZIG_BIN" build test -Doptimize="${opt}" --summary all "$@"
+    done
+    echo "[zigw] zig build shaders" >&2
+    "$ZIG_BIN" build shaders --summary all "$@"
+    ;;
+  zig-path)
+    echo "$ZIG_BIN"
+    ;;
+  *)
+    exec "$ZIG_BIN" "$@"
+    ;;
+esac

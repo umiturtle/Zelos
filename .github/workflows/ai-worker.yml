@@ -1,0 +1,161 @@
+name: AI Worker (Claude Code x Arena API)
+
+on:
+  workflow_dispatch:
+    inputs:
+      allowed_dir:
+        description: Repository-relative directory the worker may edit
+        required: true
+        default: docs/tasks
+      task:
+        description: Task instructions (must reference an existing issue)
+        required: true
+      model:
+        description: Arena-compatible model identifier
+        required: false
+        default: claude-coding-router-preview
+      max_turns:
+        description: Maximum worker turns
+        required: false
+        default: "20"
+      max_budget_usd:
+        description: Maximum worker budget in USD
+        required: false
+        default: "3.00"
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    permissions:
+      contents: read
+      issues: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: ./.github/actions/setup-zig
+        with:
+          cache-key: worker
+      - name: Install SPIR-V validator
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends spirv-tools
+      - name: Validate worker inputs
+        env:
+          ALLOWED_DIR: ${{ inputs.allowed_dir }}
+          TASK_TEXT: ${{ inputs.task }}
+          GH_TOKEN: ${{ github.token }}
+          MAX_TURNS: ${{ inputs.max_turns }}
+          MAX_BUDGET: ${{ inputs.max_budget_usd }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+          path = os.environ['ALLOWED_DIR'].rstrip('/')
+          if not re.fullmatch(r'(?:src|docs/tasks)(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*', path):
+              sys.exit('Allowed directory must be src, docs/tasks, or one of their subdirectories')
+          issue = re.search(r'#([1-9][0-9]*)\b', os.environ['TASK_TEXT'])
+          if not issue:
+              sys.exit('Task must reference an existing issue (#number)')
+          subprocess.run(['gh', 'issue', 'view', issue[1], '--repo', os.environ['GITHUB_REPOSITORY'], '--json', 'number'],
+                         check=True, stdout=subprocess.DEVNULL)
+          if not os.environ['MAX_TURNS'].isdigit() or not 1 <= int(os.environ['MAX_TURNS']) <= 40:
+              sys.exit('max_turns must be between 1 and 40')
+          budget = os.environ['MAX_BUDGET']
+          if not re.fullmatch(r'(?:0|[1-9][0-9]?)(?:\.[0-9]{1,2})?', budget) or float(budget) <= 0:
+              sys.exit('Budget must be a positive amount in USD with at most two decimal places')
+          PY
+      - name: Install Claude Code
+        run: npm install --global @anthropic-ai/claude-code
+      - name: Run worker through Arena-compatible endpoint
+        env:
+          ANTHROPIC_BASE_URL: ${{ vars.ARENA_ANTHROPIC_BASE_URL || 'https://api.arena.ai' }}
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.ARENA_API_KEY }}
+          ANTHROPIC_API_KEY: ""
+          ANTHROPIC_MODEL: ${{ inputs.model }}
+          ALLOWED_DIR: ${{ inputs.allowed_dir }}
+          TASK_TEXT: ${{ inputs.task }}
+          MAX_TURNS: ${{ inputs.max_turns }}
+          MAX_BUDGET: ${{ inputs.max_budget_usd }}
+        run: |
+          test -n "$ANTHROPIC_AUTH_TOKEN" || { echo 'ARENA_API_KEY is required'; exit 1; }
+          BASE_SHA="$(git rev-parse HEAD)"
+          claude --bare -p "Work on the issue-driven task below. Follow CLAUDE.md and AGENTS.md. Modify only the assigned directory and the task shard under docs/tasks/. Do not commit or push. Run bash scripts/gate.sh. Assigned directory: ${ALLOWED_DIR}. Task: ${TASK_TEXT}" \
+            --append-system-prompt-file docs/ZIG_017_CHEATSHEET.md \
+            --permission-mode dontAsk \
+            --allowedTools "Bash,Read,Edit,Write,Glob,Grep" \
+            --max-turns "$MAX_TURNS" --max-budget-usd "$MAX_BUDGET" \
+            --output-format json > "$RUNNER_TEMP/claude-run.json" < /dev/null
+          [[ "$(git rev-parse HEAD)" == "$BASE_SHA" ]] || { echo 'Worker changed HEAD; commits are forbidden'; exit 1; }
+      - name: Check staged scope and run gate
+        env:
+          ALLOWED_DIR: ${{ inputs.allowed_dir }}
+          AGORA_SKIP_SIBLING: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -A
+          python3 scripts/check-worker-scope.py "$ALLOWED_DIR"
+          bash scripts/gate.sh
+          mkdir -p "$RUNNER_TEMP/worker-patch"
+          git rev-parse HEAD > "$RUNNER_TEMP/worker-patch/base-sha"
+          git diff --cached --no-ext-diff --binary > "$RUNNER_TEMP/worker-patch/changes.patch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-patch
+          path: ${{ runner.temp }}/worker-patch
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: worker-patch
+          path: ${{ runner.temp }}/worker-patch
+      - name: Apply and recheck scope in a clean checkout
+        env:
+          ALLOWED_DIR: ${{ inputs.allowed_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch_dir="$RUNNER_TEMP/worker-patch"
+          [[ "$(git rev-parse HEAD)" == "$(cat "$patch_dir/base-sha")" ]] || { echo 'develop advanced; rerun the worker'; exit 1; }
+          git apply --index --binary "$patch_dir/changes.patch"
+          python3 scripts/check-worker-scope.py "$ALLOWED_DIR"
+      - name: Create PR targeting develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TASK_TEXT: ${{ inputs.task }}
+          MODEL: ${{ inputs.model }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="ai/worker-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh auth setup-git
+          git config user.name "Zelos Claude Worker"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -m "feat: implement issue-driven worker task"
+          git push -u origin "$branch"
+          title="AI worker: $(python3 -c 'import re,sys; print(re.sub(r"\s+", " ", sys.argv[1]).strip()[:72])' "$TASK_TEXT")"
+          gh pr create --base develop --head "$branch" --title "$title" --body-file - <<EOF
+          Generated through the Arena-compatible worker endpoint using model \`${MODEL}\`.
+
+          Please link the relevant issue and assign an independent reviewer.
+          EOF
