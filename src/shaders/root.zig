@@ -4,6 +4,9 @@
 const std = @import("std");
 const agora = @import("agora_core");
 
+/// Shared SDF / packing math used by both SPIR-V stages (host-testable).
+pub const sdf = @import("sdf.zig");
+
 pub const ShaderStage = enum(u8) {
     vertex = 0,
     fragment = 1,
@@ -149,4 +152,85 @@ test "isValidSpirvHeader validates magic word and word alignment" {
     try testing.expect(!isValidSpirvHeader(&bad_magic));
     try testing.expect(!isValidSpirvHeader(good[0..16]));
     try testing.expect(!isValidSpirvHeader(good[0..19]));
+}
+
+test {
+    _ = sdf;
+}
+
+test "sdf flag helpers decode agora_core.QuadFlags" {
+    const flags: agora.QuadFlags = .{ .kind = .glyph_alpha, .has_border = true, .has_shadow = true };
+    try testing.expectEqual(@as(u32, @backingInt(agora.QuadKind.glyph_alpha)), sdf.quadKind(flags.raw()));
+    try testing.expect(sdf.hasBorder(flags.raw()));
+    try testing.expect(sdf.hasShadow(flags.raw()));
+    try testing.expect(!sdf.hasBorder((agora.QuadFlags{}).raw()));
+}
+
+test "sdf unpacks QuadInstance radii, border/shadow, layer, and colors" {
+    const q: agora.QuadInstance = .{
+        .rect = .{ 0, 0, 40, 20 },
+        .uv_or_aux = @splat(0),
+        .color_tl = 0xff00_00ff,
+        .color_br = 0x8000_8000,
+        .radii_packed = 0xff_10_08_04,
+        .border_shadow = (@as(u32, 7) << 16) | (12 << 8) | 2,
+        .clip_id = 0,
+        .mask_id = 0,
+        .flags = 0,
+    };
+    const radii = sdf.unpackRadii(q.radii_packed, .{ 20, 10 });
+    try testing.expectEqual(@as(f32, 4), radii[0]);
+    try testing.expectEqual(@as(f32, 8), radii[1]);
+    try testing.expectEqual(@as(f32, 10), radii[2]); // 16 clamped to min half size
+    try testing.expectEqual(@as(f32, 10), radii[3]);
+    const bs = sdf.unpackBorderShadow(q.border_shadow);
+    try testing.expectEqual(@as(f32, 2), bs[0]);
+    try testing.expectEqual(@as(f32, 12), bs[1]);
+    try testing.expectEqual(@as(u32, 7), sdf.texLayer(q.border_shadow));
+    const tl = sdf.unpackColor(q.color_tl);
+    try testing.expectEqual(@as(f32, 1), tl[0]);
+    try testing.expectEqual(@as(f32, 0), tl[1]);
+    try testing.expectEqual(@as(f32, 1), tl[3]);
+    const br = sdf.unpackColor(q.color_br);
+    try testing.expectApproxEqAbs(@as(f32, 128.0 / 255.0), br[1], 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), sdf.gradientWeight(.{ 0.5, 0.5 }), 1e-6);
+    try testing.expectEqual(@as(f32, 1), sdf.gradientWeight(.{ 1, 1 }));
+}
+
+test "sdf corner selection is clockwise from top-left" {
+    const radii: sdf.Vec4 = .{ 1, 2, 3, 4 };
+    try testing.expectEqual(@as(f32, 1), sdf.cornerRadius(.{ -1, -1 }, radii));
+    try testing.expectEqual(@as(f32, 2), sdf.cornerRadius(.{ 1, -1 }, radii));
+    try testing.expectEqual(@as(f32, 3), sdf.cornerRadius(.{ 1, 1 }, radii));
+    try testing.expectEqual(@as(f32, 4), sdf.cornerRadius(.{ -1, 1 }, radii));
+}
+
+test "solid coverage: fill, rounded corner AA, border stroke, shadow falloff" {
+    const half: sdf.Vec2 = .{ 20, 10 };
+    const radii: sdf.Vec4 = @splat(6);
+    const none = (agora.QuadFlags{}).raw();
+    try testing.expectEqual(@as(f32, 1), sdf.solidCoverage(.{ 0, 0 }, half, radii, .{ 0, 0 }, none, 1));
+    // Exact rounded corner tip: center of curvature (14, 4), outside along the diagonal.
+    try testing.expectEqual(@as(f32, 0), sdf.solidCoverage(.{ 19.5, 9.5 }, half, radii, .{ 0, 0 }, none, 1));
+    const edge = sdf.solidCoverage(.{ 20, 0 }, half, radii, .{ 0, 0 }, none, 1);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), edge, 1e-5);
+
+    const border = (agora.QuadFlags{ .has_border = true }).raw();
+    try testing.expectEqual(@as(f32, 0), sdf.solidCoverage(.{ 0, 0 }, half, radii, .{ 2, 0 }, border, 1));
+    try testing.expectEqual(@as(f32, 1), sdf.solidCoverage(.{ 19, 0 }, half, radii, .{ 2, 0 }, border, 1));
+
+    const shadow = (agora.QuadFlags{ .has_shadow = true }).raw();
+    const near = sdf.solidCoverage(.{ 22, 0 }, half, radii, .{ 0, 8 }, shadow, 1);
+    const far = sdf.solidCoverage(.{ 26, 0 }, half, radii, .{ 0, 8 }, shadow, 1);
+    try testing.expect(near > far and far > 0 and near <= sdf.shadow_strength);
+    try testing.expectEqual(@as(f32, 0), sdf.solidCoverage(.{ 29, 0 }, half, radii, .{ 0, 8 }, shadow, 1));
+}
+
+test "clip containment and quad/clip overlap culling" {
+    const clip: sdf.Vec4 = .{ 10, 10, 50, 50 };
+    try testing.expect(sdf.clipContains(.{ 10, 10 }, clip));
+    try testing.expect(!sdf.clipContains(.{ 50, 20 }, clip));
+    try testing.expect(sdf.rectOverlapsClip(.{ 0, 0, 11, 11 }, clip));
+    try testing.expect(!sdf.rectOverlapsClip(.{ 0, 0, 10, 10 }, clip));
+    try testing.expect(!sdf.rectOverlapsClip(.{ 20, 20, 0, 5 }, clip));
 }

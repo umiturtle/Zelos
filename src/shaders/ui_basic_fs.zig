@@ -1,9 +1,14 @@
-//! Basic premultiplied quad shader: rectangular clipping, solid/rounded
-//! fills, and glyph coverage from a single-level R8 atlas texture array.
+//! Basic premultiplied quad shader: clip-rect containment, anti-aliased
+//! rounded-rect SDF fills, crisp border strokes, soft shadows, and glyph
+//! coverage from a single-level R8 atlas texture array.
+//!
+//! Anti-aliasing is analytical: `in_local` and `in_half_size` are in pixels,
+//! so the signed distance is already in screen pixels and no `fwidth` is used.
 const std = @import("std");
 const agora = @import("agora_core");
 const bindings = @import("root.zig");
 const layout = @import("gpu_layout.zig");
+const sdf = @import("sdf.zig");
 const Vec2 = layout.Vec2;
 const Vec3 = layout.Vec3;
 const Vec4 = layout.Vec4;
@@ -32,8 +37,9 @@ const in_color = @extern(*addrspace(.input) const Vec4, .{ .name = "in_color", .
 const in_atlas_uv = @extern(*addrspace(.input) const Vec3, .{ .name = "in_atlas_uv", .decoration = .{ .location = 2 } });
 const in_clip = @extern(*addrspace(.input) const Vec4, .{ .name = "in_clip", .decoration = .{ .flat = 3 } });
 const in_half_size = @extern(*addrspace(.input) const Vec2, .{ .name = "in_half_size", .decoration = .{ .flat = 4 } });
-const in_radii = @extern(*addrspace(.input) const u32, .{ .name = "in_radii", .decoration = .{ .flat = 5 } });
+const in_radii = @extern(*addrspace(.input) const Vec4, .{ .name = "in_radii", .decoration = .{ .flat = 5 } });
 const in_flags = @extern(*addrspace(.input) const u32, .{ .name = "in_flags", .decoration = .{ .flat = 6 } });
+const in_border_shadow = @extern(*addrspace(.input) const Vec2, .{ .name = "in_border_shadow", .decoration = .{ .flat = 7 } });
 const out_color = @extern(*addrspace(.output) Vec4, .{ .name = "out_color", .decoration = .{ .location = 0 } });
 
 fn glyphCoverage(uv: Vec3) f32 {
@@ -49,17 +55,6 @@ fn glyphCoverage(uv: Vec3) f32 {
           [lod] "" (@as(f32, 0)),
     );
     return texel[0];
-}
-
-fn roundedCoverage(p: Vec2, half_size: Vec2, radii: u32) f32 {
-    const shift: u5 = if (p[1] < 0) (if (p[0] < 0) 0 else 8) else (if (p[0] < 0) 24 else 16);
-    const radius = @min(@as(f32, @floatFromInt((radii >> shift) & 255)), @min(half_size[0], half_size[1]));
-    if (radius <= 0) return 1.0;
-    const q = @abs(p) - half_size + @as(Vec2, @splat(radius));
-    const outer = @max(q, @as(Vec2, @splat(0)));
-    const distance = @sqrt(@reduce(.Add, outer * outer)) + @min(@max(q[0], q[1]), 0) - radius;
-    const sharpness = if (uniforms.aa_sharpness > 0) uniforms.aa_sharpness else 1.0;
-    return @min(@max(0.5 - distance * sharpness, 0), 1);
 }
 
 fn encodeSrgb(linear: f32) f32 {
@@ -78,13 +73,19 @@ fn discard() noreturn {
 }
 
 export fn main() callconv(.{ .spirv_fragment = .{} }) void {
-    const xy = std.spirv.frag_coord;
-    const clip = in_clip.*;
-    if (xy[0] < clip[0] or xy[1] < clip[1] or xy[0] >= clip[2] or xy[1] >= clip[3]) discard();
+    const frag = std.spirv.frag_coord;
+    if (!sdf.clipContains(.{ frag[0], frag[1] }, in_clip.*)) discard();
 
-    const kind: u32 = in_flags.* & 0xf;
-    const coverage = switch (kind) {
-        @backingInt(agora.QuadKind.solid_sdf) => roundedCoverage(in_local.*, in_half_size.*, in_radii.*),
+    const flags = in_flags.*;
+    const coverage = switch (sdf.quadKind(flags)) {
+        @backingInt(agora.QuadKind.solid_sdf) => sdf.solidCoverage(
+            in_local.*,
+            in_half_size.*,
+            in_radii.*,
+            in_border_shadow.*,
+            flags,
+            uniforms.aa_sharpness,
+        ),
         @backingInt(agora.QuadKind.glyph_alpha) => glyphCoverage(in_atlas_uv.*),
         else => 0,
     };
