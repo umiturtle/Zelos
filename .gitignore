@@ -1,0 +1,8 @@
+.zig-cache/
+zig-out/
+.jj/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+claude-run.json
