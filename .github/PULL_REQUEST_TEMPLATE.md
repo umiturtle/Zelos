@@ -5,7 +5,9 @@
 ## Gitflow
 
 - [ ] Branch name passes `bash scripts/gitflow.sh --check <branch>`
-- [ ] Base branch is correct (`feature/*`, `ai/*`, `arena/*` -> `develop`; `release/*`, `hotfix/*` -> `main`)
+- [ ] Base branch is explicit (`main` is default on GitHub: pass `--base develop` for `feature/*`, `ai/*`, `arena/*`; use `--base main` for `release/*`, `hotfix/*`)
+- [ ] Release/hotfix branch passes `bash scripts/gitflow.sh --check-release-version <branch>` (`build.zig.zon`, `src/root.zig`, `CHANGELOG.md` stay in sync)
+- [ ] Issue link (`Closes #<issue>` / `Fixes #<issue>` / `Resolves #<issue>` / `Refs #<issue>`) included for non-release PRs
 - [ ] Task shard `docs/tasks/<ID>-<slug>.md` updated (moved to `docs/tasks/archive/` if done)
 
 ## Quality Gate

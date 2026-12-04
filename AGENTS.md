@@ -26,7 +26,9 @@ bash scripts/gate.sh        # mandatory gate before any push / PR (must print AL
 - Use Jujutsu (`jj`) colocated with Git. One change per logical unit; describe it with `jj describe`.
 - Branch / bookmark names follow Gitflow, validated by `bash scripts/gitflow.sh --check <name>`:
   `main`, `develop`, `feature/<slug>`, `release/<x.y.z>`, `hotfix/<x.y.z>`, `ai/<slug>`, `arena/<slug>`.
-- `feature/*`, `ai/*`, `arena/*` open PRs into `develop`; `release/*` and `hotfix/*` into `main` (then back-merge to `develop`).
+- **Default branch is `main`**: feature/agent PRs (`feature/*`, `ai/*`, `arena/*`) must explicitly pass `--base develop` (`gh pr create --base develop ...`); `release/*` and `hotfix/*` open PRs into `main` (merge-only, then back-merge `main -> develop`).
+- Active GitHub rulesets enforce branch/tag hygiene: `protect-main` (merge-only, 4 required CI checks, PR-only admin bypass), `protect-develop` (merge/squash, 4 required CI checks, PR-only admin bypass), and `protect-release-tags` (`v*` immutable tags, no bypass).
+- Release/hotfix/back-merge automation (`scripts/release.sh`), `--check-release-version`, and `--check-tag` are documented in [docs/RELEASE.md](docs/RELEASE.md).
 - Agents never push to `main` / `develop` directly and never rewrite other agents' bookmarks.
 
 ## 3. Cross-Review: Author != Reviewer

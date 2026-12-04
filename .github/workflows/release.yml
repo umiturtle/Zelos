@@ -1,0 +1,196 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: read
+
+# Test and package against the pinned Agora dependency, never a sibling checkout.
+env:
+  AGORA_SKIP_SIBLING: "1"
+
+jobs:
+  verify:
+    name: Verify Tag & Quality Gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Verify tag format, version sync, and main ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./zigw scripts/*.sh scripts/*.py
+          bash scripts/gitflow.sh --check-tag "$GITHUB_REF_NAME"
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "ERROR: tagged commit HEAD ($(git rev-parse HEAD)) is not an ancestor of origin/main" >&2
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-zig
+        with:
+          cache-key: release
+      - name: Install SPIR-V validator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends spirv-tools
+      - name: Run quality gate and full build/test matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/gate.sh
+          ./zigw full-test
+
+  publish:
+    name: Package & Publish Release
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: ./.github/actions/setup-zig
+        with:
+          cache-key: release
+      - name: Install SPIR-V validator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends spirv-tools
+      - name: Package source archive, SPIR-V shaders, and checksums
+        id: pkg
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          chmod +x ./zigw scripts/*.sh scripts/*.py
+          VERSION="${TAG#v}"
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="zelos-${VERSION}/" -o "dist/zelos-${VERSION}.tar.gz" HEAD
+          HASH=$(zig fetch "dist/zelos-${VERSION}.tar.gz")
+          case "$HASH" in
+            "zelos-${VERSION}-"*) ;;
+            *)
+              echo "ERROR: unexpected zig fetch hash '$HASH' for version $VERSION" >&2
+              exit 1
+              ;;
+          esac
+          ./zigw build shaders
+          for spv in zig-out/shaders/*.spv; do
+            spirv-val --target-env vulkan1.2 "$spv"
+          done
+          tar -C zig-out/shaders -czf "dist/zelos-shaders-${VERSION}.tar.gz" ui_basic_vs.spv ui_basic_fs.spv
+          (cd dist && sha256sum "zelos-${VERSION}.tar.gz" "zelos-shaders-${VERSION}.tar.gz" > SHA256SUMS)
+          {
+            echo "version=${VERSION}"
+            echo "hash=${HASH}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Generate release notes and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          HASH: ${{ steps.pkg.outputs.hash }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          hash_val = os.environ["HASH"]
+          cl = pathlib.Path("CHANGELOG.md")
+          section = ""
+          if cl.is_file():
+              text = cl.read_text(encoding="utf-8")
+              m = re.search(
+                  rf"^## \[v?{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]:|\Z)",
+                  text,
+                  re.M | re.S,
+              )
+              if m:
+                  section = m.group(1).strip()
+
+          parts = [section if section else f"Zelos `{tag}` release."]
+          parts.append(
+              "### Zig Package (`build.zig.zon`)\n\n"
+              "```zig\n"
+              ".zelos = .{\n"
+              f'    .url = "https://github.com/{repo}/releases/download/{tag}/zelos-{version}.tar.gz",\n'
+              f'    .hash = "{hash_val}",\n'
+              "},\n"
+              "```\n\n"
+              f"Prebuilt Vulkan 1.2 SPIR-V shaders (`ui_basic_vs.spv`, `ui_basic_fs.spv`) are attached in `zelos-shaders-{version}.tar.gz` alongside `SHA256SUMS`."
+          )
+          pathlib.Path("notes.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+          PY
+          cat notes.md
+          release_args=()
+          if [[ "${VERSION%%+*}" == *-* ]]; then
+            release_args+=(--prerelease)
+          fi
+          gh release create "$TAG" dist/* \
+            --repo "$REPO" \
+            --title "Zelos $TAG" \
+            --notes-file notes.md \
+            --generate-notes \
+            --verify-tag \
+            "${release_args[@]}"
+
+  back-merge:
+    name: Back-Merge main to develop
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Open main -> develop back-merge PR if needed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main develop
+          if git merge-base --is-ancestor origin/main origin/develop; then
+            echo "OK: origin/main is already an ancestor of origin/develop; no back-merge needed."
+            exit 0
+          fi
+          existing=$(gh pr list --repo "$REPO" --base develop --head main --state open --json url --jq '.[0].url // empty' 2>/dev/null || true)
+          if [[ -n "$existing" ]]; then
+            echo "OK: back-merge PR already open: $existing"
+            exit 0
+          fi
+          if out=$(gh pr create --repo "$REPO" --base develop --head main \
+            --title "chore: back-merge ${TAG} to develop" \
+            --body "Automated Gitflow back-merge of \`main\` (${TAG}) into \`develop\` after release." 2>&1); then
+            echo "OK: opened back-merge PR: $out"
+          else
+            echo "::warning::Could not create automated main -> develop PR ($out); run 'bash scripts/release.sh --back-merge ${TAG#v}' manually."
+          fi
