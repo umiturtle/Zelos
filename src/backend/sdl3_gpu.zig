@@ -1,11 +1,12 @@
 //! SDL3 GPU frame command encoder for finalized `zelos_draw.DrawList` frames.
 //!
-//! `GpuBackend` owns two persistent storage buffers (`QuadInstance[]`,
-//! `ClipRect[]`) plus matching upload transfer buffers. A frame maps the
-//! transfer buffers, copies the painter-ordered quads and clip table, records a
-//! copy pass, then records one render pass: viewport, scissor, pipeline and
-//! storage-buffer binds, an unblended opaque draw, and a premultiplied-alpha
-//! draw in sorted painter order.
+//! `GpuBackend` owns persistent storage buffers (`QuadInstance[]`, `ClipRect[]`),
+//! matching upload transfer buffers, and an optional persistent R8 glyph-atlas
+//! texture array (`GlyphAtlasSync`). Each frame maps transfer buffers, records a
+//! copy pass, pushes `VertexUniforms` and `FragmentUniforms`, then records one
+//! render pass: viewport, scissor, pipeline, storage-buffer and fragment-sampler
+//! binds (glyph R8 atlas at slot 0 + optional RGBA image atlas at slot 1), an
+//! unblended opaque draw, and a premultiplied-alpha draw in sorted painter order.
 //!
 //! All SDL3 calls go through `sdl3_abi.GpuVTable`, so tests drive a recording
 //! mock and steady-state frames never touch the heap.
@@ -13,6 +14,8 @@ const std = @import("std");
 const agora = @import("agora_core");
 const draw = @import("zelos_draw");
 const abi = @import("sdl3_abi.zig");
+const atlas_mod = @import("sdl3_atlas.zig");
+const pipeline_mod = @import("sdl3_pipelines.zig");
 
 /// Two instanced triangles per quad.
 pub const vertices_per_quad: u32 = 6;
@@ -21,6 +24,12 @@ pub const vertices_per_quad: u32 = 6;
 pub const storage_usage: u32 = (abi.GPUBufferUsageFlags{ .graphics_storage_read = true }).raw();
 
 pub const min_buffer_bytes: u32 = 4096;
+
+pub const AtlasDirtyRect = atlas_mod.AtlasDirtyRect;
+pub const AtlasSyncReport = atlas_mod.AtlasSyncReport;
+pub const GlyphAtlasSync = atlas_mod.GlyphAtlasSync;
+pub const UiPipelineDesc = pipeline_mod.UiPipelineDesc;
+pub const UiPipelines = pipeline_mod.UiPipelines;
 
 pub const GpuError = error{
     IncompleteVTable,
@@ -35,7 +44,7 @@ pub const GpuError = error{
     RenderPassFailed,
     AcquireFailed,
     SubmitFailed,
-};
+} || atlas_mod.AtlasError || pipeline_mod.PipelineError;
 
 pub const FrameOptions = struct {
     color_target: *abi.GPUTexture,
@@ -49,7 +58,20 @@ pub const FrameOptions = struct {
     opaque_pipeline: ?*abi.GPUGraphicsPipeline = null,
     /// Pipeline with premultiplied alpha blending (sorted alpha pass).
     alpha_pipeline: ?*abi.GPUGraphicsPipeline = null,
+    /// Slot 0 (glyph R8 atlas). Defaults to the backend's synced glyph atlas if present.
     glyph_atlas: ?abi.GPUTextureSamplerBinding = null,
+    /// Slot 1 (RGBA image atlas) sampled by `QuadKind.rgba_image`.
+    image_atlas: ?abi.GPUTextureSamplerBinding = null,
+    /// Device pixel ratio forwarded to `VertexUniforms.pixel_density`.
+    pixel_density: f32 = 1.0,
+    /// Monotonic frame time forwarded to `VertexUniforms.time_sec`.
+    time_sec: f32 = 0.0,
+    /// Set `true` for non-sRGB SDR swapchains so the fragment shader encodes sRGB.
+    apply_srgb_encode: bool = false,
+    /// Color matrix selector forwarded to `FragmentUniforms.color_matrix_id`.
+    color_matrix_id: u32 = 0,
+    /// Analytical SDF anti-aliasing sharpness forwarded to `FragmentUniforms.aa_sharpness`.
+    aa_sharpness: f32 = 1.0,
 };
 
 pub const FrameReport = struct {
@@ -59,6 +81,7 @@ pub const FrameReport = struct {
     clip_rects: u32 = 0,
     command_buffers: u32 = 0,
     uploads: u32 = 0,
+    uniform_pushes: u32 = 0,
     draw_calls: u32 = 0,
     bytes_uploaded: u64 = 0,
     resources_created: u32 = 0,
@@ -75,6 +98,7 @@ pub const GpuBackend = struct {
     clip_transfer: ?*abi.GPUTransferBuffer = null,
     quad_bytes: u32 = 0,
     clip_bytes: u32 = 0,
+    atlas_sync: GlyphAtlasSync = .{},
     frame_index: u64 = 0,
     last_report: ?FrameReport = null,
 
@@ -84,6 +108,7 @@ pub const GpuBackend = struct {
     }
 
     pub fn deinit(self: *GpuBackend) void {
+        self.atlas_sync.deinit(&self.vtable, self.device);
         self.releaseQuadResources();
         self.releaseClipResources();
     }
@@ -94,6 +119,63 @@ pub const GpuBackend = struct {
 
     pub inline fn lastFrame(self: *const GpuBackend) ?FrameReport {
         return self.last_report;
+    }
+
+    pub inline fn glyphAtlasBinding(self: *const GpuBackend) ?abi.GPUTextureSamplerBinding {
+        return self.atlas_sync.binding();
+    }
+
+    /// Creates the opaque and premultiplied-alpha UI graphics pipelines from SPIR-V.
+    pub fn createUiPipelines(self: *const GpuBackend, desc: UiPipelineDesc) pipeline_mod.PipelineError!UiPipelines {
+        return pipeline_mod.createUiPipelines(&self.vtable, self.device, desc);
+    }
+
+    /// Releases a `UiPipelines` pair created by `createUiPipelines`.
+    pub fn destroyUiPipelines(self: *const GpuBackend, pipelines: *UiPipelines) void {
+        pipelines.deinit(&self.vtable, self.device);
+    }
+
+    /// Uploads a dirty sub-region of an R8 glyph atlas into the persistent GPU texture array.
+    pub fn syncGlyphAtlasRegion(
+        self: *GpuBackend,
+        cmd: *abi.GPUCommandBuffer,
+        atlas_width: u16,
+        atlas_height: u16,
+        pixels: []const u8,
+        region: AtlasDirtyRect,
+        layer: u16,
+    ) atlas_mod.AtlasError!AtlasSyncReport {
+        return self.atlas_sync.uploadRegion(
+            &self.vtable,
+            self.device,
+            cmd,
+            atlas_width,
+            atlas_height,
+            pixels,
+            region,
+            layer,
+        );
+    }
+
+    /// Uploads `cache.dirty` from a `zelos_text.GlyphCache`-compatible cache and
+    /// consumes `cache.takeDirtyRect()` only after the GPU upload succeeds so a
+    /// transient failure never drops dirty pixels.
+    pub fn syncGlyphAtlas(
+        self: *GpuBackend,
+        cmd: *abi.GPUCommandBuffer,
+        cache: anytype,
+    ) atlas_mod.AtlasError!AtlasSyncReport {
+        const dirty = cache.dirty orelse return .{ .uploaded = false };
+        const report = try self.syncGlyphAtlasRegion(
+            cmd,
+            cache.size.width,
+            cache.size.height,
+            cache.pixels,
+            .{ .x = dirty.x, .y = dirty.y, .w = dirty.w, .h = dirty.h },
+            0,
+        );
+        _ = cache.takeDirtyRect();
+        return report;
     }
 
     /// Encodes and submits one frame. Validates the draw list before touching
@@ -132,6 +214,11 @@ pub const GpuBackend = struct {
             try self.recordCopies(cmd, opaques, alphas, clips, &report);
         }
 
+        if (opaque_count + alpha_count > 0) {
+            self.pushUniforms(cmd, opts);
+            report.uniform_pushes = 2;
+        }
+
         const target: abi.GPUColorTargetInfo = .{
             .texture = opts.color_target,
             .clear_color = opts.clear_color,
@@ -147,10 +234,7 @@ pub const GpuBackend = struct {
         if (opaque_count + alpha_count > 0) {
             var buffers = [2]*abi.GPUBuffer{ self.quad_buffer.?, self.clip_buffer.? };
             self.vtable.bind_vertex_storage_buffers.?(pass, 0, &buffers, buffers.len);
-            if (opts.glyph_atlas) |atlas| {
-                var samplers = [1]abi.GPUTextureSamplerBinding{atlas};
-                self.vtable.bind_fragment_samplers.?(pass, 0, &samplers, samplers.len);
-            }
+            self.bindFragmentSamplers(pass, opts);
             if (opaque_count > 0) {
                 self.vtable.bind_pipeline.?(pass, pipeline_opaque.?);
                 var run_scissor = scissorForRun(clips, opaques, scissor);
@@ -173,6 +257,40 @@ pub const GpuBackend = struct {
         self.frame_index += 1;
         self.last_report = report;
         return report;
+    }
+
+    fn pushUniforms(self: *const GpuBackend, cmd: *abi.GPUCommandBuffer, opts: FrameOptions) void {
+        const inv_w: f32 = if (opts.viewport.w > 0.0) 1.0 / opts.viewport.w else 0.0;
+        const inv_h: f32 = if (opts.viewport.h > 0.0) 1.0 / opts.viewport.h else 0.0;
+        const vu: agora.VertexUniforms = .{
+            .viewport_px = .{ opts.viewport.w, opts.viewport.h },
+            .inv_viewport = .{ inv_w, inv_h },
+            .pixel_density = opts.pixel_density,
+            .time_sec = opts.time_sec,
+        };
+        const fu: agora.FragmentUniforms = .{
+            .apply_srgb_encode = if (opts.apply_srgb_encode) 1 else 0,
+            .color_matrix_id = opts.color_matrix_id,
+            .aa_sharpness = opts.aa_sharpness,
+        };
+        self.vtable.push_vertex_uniform_data.?(cmd, 0, &vu, @sizeOf(agora.VertexUniforms));
+        self.vtable.push_fragment_uniform_data.?(cmd, 0, &fu, @sizeOf(agora.FragmentUniforms));
+    }
+
+    fn bindFragmentSamplers(self: *const GpuBackend, pass: *abi.GPURenderPass, opts: FrameOptions) void {
+        const glyph = opts.glyph_atlas orelse self.atlas_sync.binding();
+        if (glyph) |g| {
+            if (opts.image_atlas) |img| {
+                var samplers = [2]abi.GPUTextureSamplerBinding{ g, img };
+                self.vtable.bind_fragment_samplers.?(pass, 0, &samplers, samplers.len);
+            } else {
+                var samplers = [1]abi.GPUTextureSamplerBinding{g};
+                self.vtable.bind_fragment_samplers.?(pass, 0, &samplers, samplers.len);
+            }
+        } else if (opts.image_atlas) |img| {
+            var samplers = [1]abi.GPUTextureSamplerBinding{img};
+            self.vtable.bind_fragment_samplers.?(pass, 1, &samplers, samplers.len);
+        }
     }
 
     fn ensureCapacity(self: *GpuBackend, quad_count: usize, clip_count: usize) GpuError!u32 {

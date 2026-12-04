@@ -190,3 +190,44 @@ test "Phase 1 E2E: scene -> text -> draw -> headless runs 10 steady-state frames
     try testing.expectEqual(baseline_allocs, guard.alloc_count);
     try testing.expectEqual(@as(u64, 11), headless.framesSubmitted());
 }
+
+test "W3-02 facade: GlyphCache.takeDirtyRect syncs into GpuBackend with zero steady-state allocs" {
+    var guard: agora_core.ZeroAllocGuard = .init(testing.allocator);
+    const a = guard.allocator();
+
+    var glyph_cache = try text.GlyphCache.init(a, .{ .width = 64, .height = 64, .padding = 1 });
+    defer glyph_cache.deinit(a);
+    var bitmap: [8 * 8]u8 = @splat(0xcc);
+    _ = try glyph_cache.insertBitmap(a, .{
+        .font_id = 0,
+        .codepoint = 'A',
+        .size_px_q6 = 16 << 6,
+    }, .{
+        .advance_x = 9.0,
+        .width = 8,
+        .height = 8,
+    }, &bitmap);
+
+    var mock: backend.MockGpu = undefined;
+    var gpu_backend = try backend.GpuBackend.init(mock.install(), mock.device());
+    defer gpu_backend.deinit();
+
+    // A transient upload error must preserve cache.dirty so the next frame retries cleanly.
+    mock.fail_map = true;
+    try testing.expectError(error.MapFailed, gpu_backend.syncGlyphAtlas(mock.commandBuffer(), &glyph_cache));
+    try testing.expect(glyph_cache.dirty != null);
+    mock.fail_map = false;
+
+    const first_sync = try gpu_backend.syncGlyphAtlas(mock.commandBuffer(), &glyph_cache);
+    try testing.expect(first_sync.uploaded);
+    try testing.expect(first_sync.bytes_uploaded >= 64);
+    try testing.expect(gpu_backend.glyphAtlasBinding() != null);
+
+    // Clean cache performs a zero-alloc no-op.
+    guard.deny_alloc = true;
+    const baseline = guard.alloc_count;
+    const clean_sync = try gpu_backend.syncGlyphAtlas(mock.commandBuffer(), &glyph_cache);
+    try testing.expect(!clean_sync.uploaded);
+    try testing.expectEqual(@as(u32, 0), clean_sync.bytes_uploaded);
+    try testing.expectEqual(baseline, guard.alloc_count);
+}

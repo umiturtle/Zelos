@@ -1,9 +1,37 @@
 //! Minimal PureZig SDL 3.2 GPU C-ABI declarations (opaque handles, enums,
 //! `extern struct` descriptors, and `callconv(.c)` function pointer table).
 //!
-//! No link-time `libSDL3` dependency: backends can bind these symbols at
-//! runtime via dynamic loading or test doubles while keeping `link_libc = false`.
+//! No link-time `libSDL3` dependency: backends bind these symbols at runtime
+//! via `sdl3_loader.Sdl3Library` or test doubles while keeping `link_libc = false`.
 const std = @import("std");
+pub const pipeline_abi = @import("sdl3_abi_pipeline.zig");
+
+pub const GPUTextureType = pipeline_abi.GPUTextureType;
+pub const GPUTextureUsageFlags = pipeline_abi.GPUTextureUsageFlags;
+pub const GPUSampleCount = pipeline_abi.GPUSampleCount;
+pub const GPUFilter = pipeline_abi.GPUFilter;
+pub const GPUSamplerMipmapMode = pipeline_abi.GPUSamplerMipmapMode;
+pub const GPUSamplerAddressMode = pipeline_abi.GPUSamplerAddressMode;
+pub const GPUCompareOp = pipeline_abi.GPUCompareOp;
+pub const GPUFillMode = pipeline_abi.GPUFillMode;
+pub const GPUCullMode = pipeline_abi.GPUCullMode;
+pub const GPUFrontFace = pipeline_abi.GPUFrontFace;
+pub const GPUBlendFactor = pipeline_abi.GPUBlendFactor;
+pub const GPUBlendOp = pipeline_abi.GPUBlendOp;
+pub const GPUColorComponentFlags = pipeline_abi.GPUColorComponentFlags;
+pub const GPUTextureCreateInfo = pipeline_abi.GPUTextureCreateInfo;
+pub const GPUTextureTransferInfo = pipeline_abi.GPUTextureTransferInfo;
+pub const GPUTextureRegion = pipeline_abi.GPUTextureRegion;
+pub const GPUSamplerCreateInfo = pipeline_abi.GPUSamplerCreateInfo;
+pub const GPUColorTargetBlendState = pipeline_abi.GPUColorTargetBlendState;
+pub const GPUColorTargetDescription = pipeline_abi.GPUColorTargetDescription;
+pub const GPUVertexInputState = pipeline_abi.GPUVertexInputState;
+pub const GPURasterizerState = pipeline_abi.GPURasterizerState;
+pub const GPUMultisampleState = pipeline_abi.GPUMultisampleState;
+pub const GPUStencilOpState = pipeline_abi.GPUStencilOpState;
+pub const GPUDepthStencilState = pipeline_abi.GPUDepthStencilState;
+pub const GPUGraphicsPipelineTargetInfo = pipeline_abi.GPUGraphicsPipelineTargetInfo;
+pub const GPUGraphicsPipelineCreateInfo = pipeline_abi.GPUGraphicsPipelineCreateInfo;
 
 // Opaque SDL3 handles.
 pub const Window = opaque {};
@@ -185,24 +213,38 @@ pub const CreateGPUDeviceFn = *const fn (
 ) callconv(.c) ?*GPUDevice;
 
 pub const DestroyGPUDeviceFn = *const fn (device: *GPUDevice) callconv(.c) void;
-
 pub const AcquireGPUCommandBufferFn = *const fn (device: *GPUDevice) callconv(.c) ?*GPUCommandBuffer;
-
 pub const SubmitGPUCommandBufferFn = *const fn (cmd: *GPUCommandBuffer) callconv(.c) bool;
 
 pub const CreateGPUShaderFn = *const fn (
     device: *GPUDevice,
     create_info: *const GPUShaderCreateInfo,
 ) callconv(.c) ?*GPUShader;
-
 pub const ReleaseGPUShaderFn = *const fn (device: *GPUDevice, shader: *GPUShader) callconv(.c) void;
 
 pub const CreateGPUBufferFn = *const fn (
     device: *GPUDevice,
     create_info: *const GPUBufferCreateInfo,
 ) callconv(.c) ?*GPUBuffer;
-
 pub const ReleaseGPUBufferFn = *const fn (device: *GPUDevice, buffer: *GPUBuffer) callconv(.c) void;
+
+pub const CreateGPUTextureFn = *const fn (
+    device: *GPUDevice,
+    create_info: *const GPUTextureCreateInfo,
+) callconv(.c) ?*GPUTexture;
+pub const ReleaseGPUTextureFn = *const fn (device: *GPUDevice, texture: *GPUTexture) callconv(.c) void;
+
+pub const CreateGPUSamplerFn = *const fn (
+    device: *GPUDevice,
+    create_info: *const GPUSamplerCreateInfo,
+) callconv(.c) ?*GPUSampler;
+pub const ReleaseGPUSamplerFn = *const fn (device: *GPUDevice, sampler: *GPUSampler) callconv(.c) void;
+
+pub const CreateGPUGraphicsPipelineFn = *const fn (
+    device: *GPUDevice,
+    create_info: *const GPUGraphicsPipelineCreateInfo,
+) callconv(.c) ?*GPUGraphicsPipeline;
+pub const ReleaseGPUGraphicsPipelineFn = *const fn (device: *GPUDevice, pipeline: *GPUGraphicsPipeline) callconv(.c) void;
 
 pub const BeginGPURenderPassFn = *const fn (
     cmd: *GPUCommandBuffer,
@@ -210,7 +252,6 @@ pub const BeginGPURenderPassFn = *const fn (
     num_color_targets: u32,
     depth_stencil_target_info: ?*const anyopaque,
 ) callconv(.c) ?*GPURenderPass;
-
 pub const EndGPURenderPassFn = *const fn (pass: *GPURenderPass) callconv(.c) void;
 
 pub const DrawGPUPrimitivesFn = *const fn (
@@ -221,12 +262,10 @@ pub const DrawGPUPrimitivesFn = *const fn (
     first_instance: u32,
 ) callconv(.c) void;
 
-// Transfer, copy, render-state, and bind entry points added for the frame encoder.
 pub const CreateGPUTransferBufferFn = *const fn (
     device: *GPUDevice,
     create_info: *const GPUTransferBufferCreateInfo,
 ) callconv(.c) ?*GPUTransferBuffer;
-
 pub const ReleaseGPUTransferBufferFn = *const fn (device: *GPUDevice, buffer: *GPUTransferBuffer) callconv(.c) void;
 
 pub const MapGPUTransferBufferFn = *const fn (
@@ -234,17 +273,22 @@ pub const MapGPUTransferBufferFn = *const fn (
     buffer: *GPUTransferBuffer,
     cycle: bool,
 ) callconv(.c) ?*anyopaque;
-
 pub const UnmapGPUTransferBufferFn = *const fn (device: *GPUDevice, buffer: *GPUTransferBuffer) callconv(.c) void;
 
 pub const BeginGPUCopyPassFn = *const fn (cmd: *GPUCommandBuffer) callconv(.c) ?*GPUCopyPass;
-
 pub const EndGPUCopyPassFn = *const fn (pass: *GPUCopyPass) callconv(.c) void;
 
 pub const UploadToGPUBufferFn = *const fn (
     pass: *GPUCopyPass,
     source: *const GPUTransferBufferLocation,
     destination: *const GPUBufferRegion,
+    cycle: bool,
+) callconv(.c) void;
+
+pub const UploadToGPUTextureFn = *const fn (
+    pass: *GPUCopyPass,
+    source: *const GPUTextureTransferInfo,
+    destination: *const GPUTextureRegion,
     cycle: bool,
 ) callconv(.c) void;
 
@@ -256,8 +300,14 @@ pub const CopyGPUBufferToBufferFn = *const fn (
     cycle: bool,
 ) callconv(.c) void;
 
-pub const SetGPUViewportFn = *const fn (pass: *GPURenderPass, viewport: *const GPUViewport) callconv(.c) void;
+pub const PushGPUUniformDataFn = *const fn (
+    cmd: *GPUCommandBuffer,
+    slot_index: u32,
+    data: *const anyopaque,
+    length: u32,
+) callconv(.c) void;
 
+pub const SetGPUViewportFn = *const fn (pass: *GPURenderPass, viewport: *const GPUViewport) callconv(.c) void;
 pub const SetGPUScissorFn = *const fn (pass: *GPURenderPass, scissor: *const Rect) callconv(.c) void;
 
 pub const BindGPUGraphicsPipelineFn = *const fn (
@@ -279,6 +329,17 @@ pub const BindGPUFragmentSamplersFn = *const fn (
     num_bindings: u32,
 ) callconv(.c) void;
 
+pub const ClaimWindowForGPUDeviceFn = *const fn (device: *GPUDevice, window: *Window) callconv(.c) bool;
+pub const ReleaseWindowFromGPUDeviceFn = *const fn (device: *GPUDevice, window: *Window) callconv(.c) void;
+
+pub const AcquireGPUSwapchainTextureFn = *const fn (
+    cmd: *GPUCommandBuffer,
+    window: *Window,
+    swapchain_texture: *?*GPUTexture,
+    swapchain_texture_width: ?*u32,
+    swapchain_texture_height: ?*u32,
+) callconv(.c) bool;
+
 /// Dispatch table populated dynamically when an SDL3 GPU driver is loaded.
 pub const GpuVTable = struct {
     create_device: ?CreateGPUDeviceFn = null,
@@ -289,6 +350,12 @@ pub const GpuVTable = struct {
     release_shader: ?ReleaseGPUShaderFn = null,
     create_buffer: ?CreateGPUBufferFn = null,
     release_buffer: ?ReleaseGPUBufferFn = null,
+    create_texture: ?CreateGPUTextureFn = null,
+    release_texture: ?ReleaseGPUTextureFn = null,
+    create_sampler: ?CreateGPUSamplerFn = null,
+    release_sampler: ?ReleaseGPUSamplerFn = null,
+    create_graphics_pipeline: ?CreateGPUGraphicsPipelineFn = null,
+    release_graphics_pipeline: ?ReleaseGPUGraphicsPipelineFn = null,
     begin_render_pass: ?BeginGPURenderPassFn = null,
     end_render_pass: ?EndGPURenderPassFn = null,
     draw_primitives: ?DrawGPUPrimitivesFn = null,
@@ -299,39 +366,25 @@ pub const GpuVTable = struct {
     begin_copy_pass: ?BeginGPUCopyPassFn = null,
     end_copy_pass: ?EndGPUCopyPassFn = null,
     upload_to_buffer: ?UploadToGPUBufferFn = null,
+    upload_to_texture: ?UploadToGPUTextureFn = null,
     copy_buffer_to_buffer: ?CopyGPUBufferToBufferFn = null,
+    push_vertex_uniform_data: ?PushGPUUniformDataFn = null,
+    push_fragment_uniform_data: ?PushGPUUniformDataFn = null,
     set_viewport: ?SetGPUViewportFn = null,
     set_scissor: ?SetGPUScissorFn = null,
     bind_pipeline: ?BindGPUGraphicsPipelineFn = null,
     bind_vertex_storage_buffers: ?BindGPUVertexStorageBuffersFn = null,
     bind_fragment_samplers: ?BindGPUFragmentSamplersFn = null,
+    claim_window_for_gpu_device: ?ClaimWindowForGPUDeviceFn = null,
+    release_window_from_gpu_device: ?ReleaseWindowFromGPUDeviceFn = null,
+    acquire_swapchain_texture: ?AcquireGPUSwapchainTextureFn = null,
 
-    /// True when every function pointer required by `GpuBackend` is bound.
+    /// True when every function pointer in `GpuVTable` is bound.
     pub fn isComplete(self: *const GpuVTable) bool {
-        return self.create_device != null and
-            self.destroy_device != null and
-            self.acquire_command_buffer != null and
-            self.submit_command_buffer != null and
-            self.create_shader != null and
-            self.release_shader != null and
-            self.create_buffer != null and
-            self.release_buffer != null and
-            self.begin_render_pass != null and
-            self.end_render_pass != null and
-            self.draw_primitives != null and
-            self.create_transfer_buffer != null and
-            self.release_transfer_buffer != null and
-            self.map_transfer_buffer != null and
-            self.unmap_transfer_buffer != null and
-            self.begin_copy_pass != null and
-            self.end_copy_pass != null and
-            self.upload_to_buffer != null and
-            self.copy_buffer_to_buffer != null and
-            self.set_viewport != null and
-            self.set_scissor != null and
-            self.bind_pipeline != null and
-            self.bind_vertex_storage_buffers != null and
-            self.bind_fragment_samplers != null;
+        inline for (@typeInfo(GpuVTable).@"struct".field_names) |name| {
+            if (@field(self, name) == null) return false;
+        }
+        return true;
     }
 };
 
@@ -363,4 +416,8 @@ test "sdl3_abi: extern structs have C-compatible sizes and zero-init VTable is i
     try testing.expectEqual(@as(usize, 8), @offsetOf(GPUTextureSamplerBinding, "sampler"));
     const empty_vt: GpuVTable = .{};
     try testing.expect(!empty_vt.isComplete());
+}
+
+test {
+    _ = pipeline_abi;
 }
