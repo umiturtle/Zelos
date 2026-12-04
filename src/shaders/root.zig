@@ -36,7 +36,9 @@ pub const StageResourceCounts = struct {
 // SDL3 GPU SPIR-V resource counts for the basic UI quad pipeline.
 pub const vs_storage_buffers: u32 = 2;
 pub const vs_uniform_buffers: u32 = 1;
-pub const fs_samplers: u32 = 1;
+/// Glyph R8 atlas (binding 0) + RGBA image atlas (binding 1).
+pub const fs_samplers: u32 = 2;
+pub const fragment_sampler_count: u32 = fs_samplers;
 pub const fs_uniform_buffers: u32 = 1;
 
 // SDL3 GPU SPIR-V descriptor-set conventions:
@@ -71,6 +73,13 @@ pub const glyph_atlas_sampler_binding: DescriptorBinding = .{
     .set = set_fs_resources,
     .binding = 0,
     .stride_bytes = 1,
+};
+
+/// Premultiplied RGBA8 image texture array sampled by `QuadKind.image_rgba`.
+pub const image_atlas_sampler_binding: DescriptorBinding = .{
+    .set = set_fs_resources,
+    .binding = 1,
+    .stride_bytes = 4,
 };
 
 pub const fragment_uniforms_binding: DescriptorBinding = .{
@@ -114,7 +123,7 @@ test "shader resource counts match SDL3 GPU UI pipeline contract" {
     try testing.expectEqual(@as(u32, 2), ui_basic_vs.num_storage_buffers);
     try testing.expectEqual(@as(u32, 1), ui_basic_vs.num_uniform_buffers);
     try testing.expectEqual(@as(u32, 0), ui_basic_vs.num_samplers);
-    try testing.expectEqual(@as(u32, 1), ui_basic_fs.num_samplers);
+    try testing.expectEqual(@as(u32, 2), ui_basic_fs.num_samplers);
     try testing.expectEqual(@as(u32, 1), ui_basic_fs.num_uniform_buffers);
     try testing.expectEqual(@as(u32, 0), ui_basic_fs.num_storage_buffers);
     try testing.expectEqualStrings("main", ui_basic_vs.entrypoint);
@@ -136,6 +145,9 @@ test "descriptor bindings match frozen agora_core.gpu_abi strides and sets" {
 
     try testing.expectEqual(@as(u32, 2), glyph_atlas_sampler_binding.set);
     try testing.expectEqual(@as(u32, 0), glyph_atlas_sampler_binding.binding);
+    try testing.expectEqual(@as(u32, 2), image_atlas_sampler_binding.set);
+    try testing.expectEqual(@as(u32, 1), image_atlas_sampler_binding.binding);
+    try testing.expectEqual(fragment_sampler_count, image_atlas_sampler_binding.binding + 1);
 
     try testing.expectEqual(@as(u32, 3), fragment_uniforms_binding.set);
     try testing.expectEqual(@as(u32, 0), fragment_uniforms_binding.binding);

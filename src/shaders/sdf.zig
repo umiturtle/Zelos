@@ -115,6 +115,18 @@ pub fn solidCoverage(p: Vec2, half_size: Vec2, radii: Vec4, border_shadow: Vec2,
     return coverage;
 }
 
+/// Rounded-rect fill coverage for textured image quads: the analytical AA
+/// mask that clips image corners (border/shadow bits are ignored).
+pub fn imageCoverage(p: Vec2, half_size: Vec2, radii: Vec4, sharpness: f32) f32 {
+    const d = roundedBoxDistance(p, half_size, cornerRadius(p, radii));
+    return aaCoverage(d, sharpness);
+}
+
+/// Premultiplied texel modulated by a premultiplied tint and coverage.
+pub fn modulateImage(texel: Vec4, tint: Vec4, coverage: f32) Vec4 {
+    return texel * tint * @as(Vec4, @splat(coverage));
+}
+
 pub inline fn clipContains(xy: Vec2, clip: Vec4) bool {
     return xy[0] >= clip[0] and xy[1] >= clip[1] and xy[0] < clip[2] and xy[1] < clip[3];
 }
@@ -140,6 +152,18 @@ test "rounded box distance is signed in pixels" {
     try testing.expectApproxEqAbs(@as(f32, 2), roundedBoxDistance(.{ 12, 0 }, half, 0), eps);
     // Corner with radius 4: center of curvature at (6, 1).
     try testing.expectApproxEqAbs(@as(f32, 1), roundedBoxDistance(.{ 6 + 5 * 0.6, 1 + 5 * 0.8 }, half, 4), eps);
+}
+
+test "image coverage clips rounded corners and modulates premultiplied texels" {
+    const half: Vec2 = .{ 20, 10 };
+    const radii: Vec4 = @splat(6);
+    try testing.expectEqual(@as(f32, 1), imageCoverage(.{ 0, 0 }, half, radii, 1));
+    try testing.expectEqual(@as(f32, 0), imageCoverage(.{ 19.5, 9.5 }, half, radii, 1));
+    try testing.expectEqual(@as(f32, 1), imageCoverage(.{ 19, 9 }, half, @splat(0), 1));
+    const out = modulateImage(.{ 0.5, 0.25, 0, 0.5 }, .{ 1, 0.5, 1, 1 }, 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), out[0], eps);
+    try testing.expectApproxEqAbs(@as(f32, 0.0625), out[1], eps);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), out[3], eps);
 }
 
 test "analytical AA coverage spans exactly one pixel" {

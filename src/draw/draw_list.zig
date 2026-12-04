@@ -4,7 +4,7 @@
 //! later opaque quad before an earlier translucent one changes the result.
 //!
 //! Pre-sized frames (`ensureCapacity` + `resetRetainingCapacity`) execute
-//! `pushClip` / `pushRect` / `pushGlyph` / `emitScene` / `emitTextRun` /
+//! `pushClip` / `pushRect` / `pushGlyph` / `pushImage` / `emitScene` / `emitTextRun` /
 //! `finalize` with zero heap allocations.
 const std = @import("std");
 const agora = @import("agora_core");
@@ -50,6 +50,23 @@ pub const GlyphDrawSpec = struct {
     color: Color,
     layer: u8 = 0,
     mask_id: u16 = 0,
+};
+
+/// Textured RGBA image quad sampled from the Set 2 / binding 1 image atlas.
+pub const ImageSpec = struct {
+    rect: [4]f32,
+    /// Normalized atlas UV `[u0, v0, u1, v1]`.
+    uv: [4]f32 = .{ 0, 0, 1, 1 },
+    tex_layer: u16 = 0,
+    /// Corner radii in pixels, clockwise from the top-left (SDF-clipped).
+    radii: [4]u8 = @splat(0),
+    /// Straight-alpha tint multiplied with the premultiplied texel.
+    tint: Color = Color.white,
+    layer: u8 = 0,
+    mask_id: u16 = 0,
+    /// Set when the image content is known to be fully opaque (no alpha texels).
+    /// Rounded corners or a translucent tint always route to the alpha pass.
+    content_opaque: bool = false,
 };
 
 pub const unbounded_clip: ClipRect = .{
@@ -247,6 +264,30 @@ pub const DrawList = struct {
             .color_br = premul,
             .radii_packed = 0,
             .border_shadow = packBorderShadowLayer(0, 0, spec.glyph.tex_layer),
+            .clip_id = self.currentClipId(),
+            .mask_id = spec.mask_id,
+            .flags = flags.raw(),
+        };
+        try self.pushQuad(allocator, quad, spec.layer);
+    }
+
+    /// Emits a `QuadKind.rgba_image` quad. Skipped when the tint is fully
+    /// transparent or the rect is empty.
+    pub fn pushImage(self: *DrawList, allocator: std.mem.Allocator, spec: ImageSpec) !void {
+        if (spec.tint.a == 0 or !(spec.rect[2] > 0) or !(spec.rect[3] > 0)) return;
+        const has_radii = (spec.radii[0] | spec.radii[1] | spec.radii[2] | spec.radii[3]) != 0;
+        const flags: QuadFlags = .{
+            .kind = .rgba_image,
+            .is_opaque = spec.content_opaque and spec.tint.a == 255 and !has_radii and spec.mask_id == 0,
+        };
+        const tint = spec.tint.toPremultipliedRgbaU32();
+        const quad: QuadInstance = .{
+            .rect = spec.rect,
+            .uv_or_aux = spec.uv,
+            .color_tl = tint,
+            .color_br = tint,
+            .radii_packed = packRadii(spec.radii),
+            .border_shadow = packBorderShadowLayer(0, 0, spec.tex_layer),
             .clip_id = self.currentClipId(),
             .mask_id = spec.mask_id,
             .flags = flags.raw(),

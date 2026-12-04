@@ -25,7 +25,7 @@ test "zelos facade exposes version and shader ABI contract" {
     try testing.expectEqual(@sizeOf(agora_core.QuadInstance), shaders.quad_instance_binding.stride_bytes);
     try testing.expectEqual(@sizeOf(agora_core.ClipRect), shaders.clip_rect_binding.stride_bytes);
     try testing.expectEqual(@as(u32, 2), shaders.vs_storage_buffers);
-    try testing.expectEqual(@as(u32, 1), shaders.fs_samplers);
+    try testing.expectEqual(@as(u32, 2), shaders.fs_samplers);
 }
 
 test "facade layout feeds scene rectangles to draw" {
