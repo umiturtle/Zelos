@@ -260,3 +260,117 @@ test "DrawList: steady-state frame build, sort, and reset allocate nothing" {
     }
     try testing.expectEqual(baseline, guard.alloc_count);
 }
+
+test "DrawList: pushImage packs UV, tex_layer, radii, tint, and clip_id" {
+    const allocator = testing.allocator;
+    var dl = DrawList.init();
+    defer dl.deinit(allocator);
+    const clip_id = try dl.pushClip(allocator, .{ .x0 = 0, .y0 = 0, .x1 = 200, .y1 = 200 });
+    try dl.pushImage(allocator, .{
+        .rect = .{ 10, 20, 64, 32 },
+        .uv = .{ 0.125, 0.25, 0.5, 0.75 },
+        .tex_layer = 5,
+        .radii = .{ 1, 2, 3, 4 },
+        .tint = Color.rgba(255, 0, 0, 128),
+        .layer = 3,
+    });
+    dl.popClip();
+    dl.finalize();
+
+    try testing.expectEqual(@as(usize, 0), dl.opaqueQuads().len);
+    const q = dl.alphaQuads()[0];
+    try testing.expectEqual([4]f32{ 10, 20, 64, 32 }, q.rect);
+    try testing.expectEqual([4]f32{ 0.125, 0.25, 0.5, 0.75 }, q.uv_or_aux);
+    try testing.expectEqual(@as(u32, 5), q.border_shadow >> 16);
+    try testing.expectEqual(@as(u32, 0), q.border_shadow & 0xffff);
+    try testing.expectEqual(subject.packRadii(.{ 1, 2, 3, 4 }), q.radii_packed);
+    try testing.expectEqual(Color.rgba(255, 0, 0, 128).toPremultipliedRgbaU32(), q.color_tl);
+    try testing.expectEqual(q.color_tl, q.color_br);
+    try testing.expectEqual(clip_id, q.clip_id);
+    const flags: subject.QuadFlags = @bitCast(q.flags);
+    try testing.expectEqual(QuadKind.rgba_image, flags.kind);
+    try testing.expect(!flags.is_opaque and !flags.has_border and !flags.has_shadow);
+    try testing.expectEqual(@as(u8, 3), dl.alphaEntries()[0].key.layer);
+}
+
+test "DrawList: pushImage defaults to opaque white tint over the full atlas layer" {
+    const allocator = testing.allocator;
+    var dl = DrawList.init();
+    defer dl.deinit(allocator);
+    try dl.pushImage(allocator, .{ .rect = .{ 0, 0, 8, 8 } });
+    // Fully transparent tint and empty rects are skipped.
+    try dl.pushImage(allocator, .{ .rect = .{ 0, 0, 8, 8 }, .tint = Color.rgba(0, 0, 0, 0) });
+    try dl.pushImage(allocator, .{ .rect = .{ 0, 0, 0, 8 } });
+    dl.finalize();
+    try testing.expectEqual(@as(usize, 1), dl.totalQuadCount());
+    const q = dl.alphaQuads()[0];
+    try testing.expectEqual(@as(u32, 0xffff_ffff), q.color_tl);
+    try testing.expectEqual([4]f32{ 0, 0, 1, 1 }, q.uv_or_aux);
+    try testing.expectEqual(@as(u16, 0), q.clip_id);
+}
+
+test "DrawList: pushImage opaque routing depends on content, tint alpha, and radii" {
+    const allocator = testing.allocator;
+    var dl = DrawList.init();
+    defer dl.deinit(allocator);
+    try dl.pushImage(allocator, .{ .rect = .{ 1, 0, 8, 8 }, .content_opaque = true });
+    try dl.pushImage(allocator, .{ .rect = .{ 2, 0, 8, 8 }, .content_opaque = true, .radii = @splat(4) });
+    try dl.pushImage(allocator, .{ .rect = .{ 3, 0, 8, 8 }, .content_opaque = true, .tint = Color.rgba(255, 255, 255, 254) });
+    try dl.pushImage(allocator, .{ .rect = .{ 4, 0, 8, 8 }, .content_opaque = true, .mask_id = 2 });
+    try dl.pushImage(allocator, .{ .rect = .{ 5, 0, 8, 8 } });
+    dl.finalize();
+    try testing.expectEqual(@as(usize, 1), dl.opaqueQuads().len);
+    try testing.expectEqual(@as(f32, 1), dl.opaqueQuads()[0].rect[0]);
+    try testing.expectEqual(@as(usize, 4), dl.alphaQuads().len);
+    for (dl.alphaQuads(), 0..) |q, i| {
+        try testing.expectEqual(@as(f32, @floatFromInt(i + 2)), q.rect[0]);
+    }
+}
+
+test "DrawList: images interleave with rects and glyphs in painter order" {
+    const allocator = testing.allocator;
+    var dl = DrawList.init();
+    defer dl.deinit(allocator);
+    const semi = Color.rgba(0, 0, 255, 128);
+    try dl.pushImage(allocator, .{ .rect = .{ 1, 0, 8, 8 }, .layer = 1, .radii = @splat(2) });
+    try dl.pushRect(allocator, .{ .rect = .{ 2, 0, 8, 8 }, .color_tl = semi, .layer = 0 });
+    try dl.pushRect(allocator, .{ .rect = .{ 3, 0, 8, 8 }, .color_tl = semi, .layer = 1 });
+    try dl.pushImage(allocator, .{ .rect = .{ 4, 0, 8, 8 }, .layer = 0 });
+    dl.finalize();
+    const quads = dl.alphaQuads();
+    try testing.expectEqual(@as(usize, 4), quads.len);
+    try testing.expectEqual(@as(f32, 2), quads[0].rect[0]);
+    try testing.expectEqual(@as(f32, 4), quads[1].rect[0]);
+    try testing.expectEqual(@as(f32, 1), quads[2].rect[0]);
+    try testing.expectEqual(@as(f32, 3), quads[3].rect[0]);
+    try testing.expectEqual(@as(u4, @backingInt(QuadKind.rgba_image)), dl.alphaEntries()[1].key.pipeline);
+}
+
+test "DrawList: steady-state image frames allocate nothing" {
+    var guard: agora.ZeroAllocGuard = .init(testing.allocator);
+    const a = guard.allocator();
+    var dl = DrawList.init();
+    defer dl.deinit(a);
+    try dl.ensureCapacity(a, 32, 32, 4);
+
+    guard.deny_alloc = true;
+    const baseline = guard.alloc_count;
+    for (0..10) |_| {
+        dl.resetRetainingCapacity();
+        _ = try dl.pushClip(a, .{ .x0 = 0, .y0 = 0, .x1 = 640, .y1 = 480 });
+        for (0..16) |i| {
+            try dl.pushImage(a, .{
+                .rect = .{ @floatFromInt(i * 16), 0, 16, 16 },
+                .uv = .{ 0, 0, 0.5, 0.5 },
+                .tex_layer = @intCast(i % 3),
+                .radii = if (i % 2 == 0) @splat(4) else @splat(0),
+                .content_opaque = true,
+                .layer = @intCast(i % 2),
+            });
+        }
+        dl.popClip();
+        dl.finalize();
+        try testing.expectEqual(@as(usize, 16), dl.totalQuadCount());
+    }
+    try testing.expectEqual(baseline, guard.alloc_count);
+}

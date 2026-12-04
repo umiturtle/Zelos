@@ -1,6 +1,7 @@
 //! Basic premultiplied quad shader: clip-rect containment, anti-aliased
 //! rounded-rect SDF fills, crisp border strokes, soft shadows, and glyph
-//! coverage from a single-level R8 atlas texture array.
+//! coverage from a single-level R8 atlas texture array, and premultiplied
+//! RGBA image quads clipped by the same anti-aliased rounded-rect SDF.
 //!
 //! Anti-aliasing is analytical: `in_local` and `in_half_size` are in pixels,
 //! so the signed distance is already in screen pixels and no `fwidth` is used.
@@ -26,6 +27,10 @@ const AtlasSampler = @SpirvType(.{ .sampled_image = AtlasImage });
 const atlas = @extern(*addrspace(.constant) const AtlasSampler, .{
     .name = "glyph_atlas",
     .decoration = bindings.glyph_atlas_sampler_binding.decoration(),
+});
+const image_atlas = @extern(*addrspace(.constant) const AtlasSampler, .{
+    .name = "image_atlas",
+    .decoration = bindings.image_atlas_sampler_binding.decoration(),
 });
 const uniforms = @extern(*addrspace(.uniform) const layout.FragmentBlock, .{
     .name = "fragment_uniforms",
@@ -57,6 +62,32 @@ fn glyphCoverage(uv: Vec3) f32 {
     return texel[0];
 }
 
+fn sampleImage(uv: Vec3) Vec4 {
+    // Explicit LOD 0: no implicit derivatives inside non-uniform control flow.
+    return asm volatile (
+        \\%sampler = OpLoad %SamplerType %tex
+        \\%result = OpImageSampleExplicitLod %ColorType %sampler %uv Lod %lod
+        : [result] "" (-> Vec4),
+        : [SamplerType] "t" (AtlasSampler),
+          [ColorType] "t" (Vec4),
+          [tex] "" (image_atlas),
+          [uv] "" (uv),
+          [lod] "" (@as(f32, 0)),
+    );
+}
+
+fn encodePremultiplied(color: Vec4) Vec4 {
+    const alpha = color[3];
+    if (uniforms.apply_srgb_encode == 0 or alpha <= 0) return color;
+    // Convert RGB in straight-alpha space, then premultiply again.
+    return .{
+        encodeSrgb(color[0] / alpha) * alpha,
+        encodeSrgb(color[1] / alpha) * alpha,
+        encodeSrgb(color[2] / alpha) * alpha,
+        alpha,
+    };
+}
+
 fn encodeSrgb(linear: f32) f32 {
     if (linear <= 0.0031308) return 12.92 * linear;
     return 1.055 * @exp2(@log2(linear) * (1.0 / 2.4)) - 0.055;
@@ -77,6 +108,15 @@ export fn main() callconv(.{ .spirv_fragment = .{} }) void {
     if (!sdf.clipContains(.{ frag[0], frag[1] }, in_clip.*)) discard();
 
     const flags = in_flags.*;
+    if (sdf.quadKind(flags) == @backingInt(agora.QuadKind.rgba_image)) {
+        const coverage = sdf.imageCoverage(in_local.*, in_half_size.*, in_radii.*, uniforms.aa_sharpness);
+        if (coverage <= 0) discard();
+        const color = sdf.modulateImage(sampleImage(in_atlas_uv.*), in_color.*, coverage);
+        if (color[3] <= 0) discard();
+        out_color.* = encodePremultiplied(color);
+        return;
+    }
+
     const coverage = switch (sdf.quadKind(flags)) {
         @backingInt(agora.QuadKind.solid_sdf) => sdf.solidCoverage(
             in_local.*,
@@ -90,17 +130,5 @@ export fn main() callconv(.{ .spirv_fragment = .{} }) void {
         else => 0,
     };
     if (coverage <= 0) discard();
-
-    var color = in_color.*;
-    const alpha = color[3];
-    if (uniforms.apply_srgb_encode != 0 and alpha > 0) {
-        // Convert RGB in straight-alpha space, then premultiply again.
-        color = .{
-            encodeSrgb(color[0] / alpha) * alpha,
-            encodeSrgb(color[1] / alpha) * alpha,
-            encodeSrgb(color[2] / alpha) * alpha,
-            alpha,
-        };
-    }
-    out_color.* = color * @as(Vec4, @splat(coverage));
+    out_color.* = encodePremultiplied(in_color.*) * @as(Vec4, @splat(coverage));
 }
