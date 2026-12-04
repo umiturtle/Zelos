@@ -94,8 +94,10 @@ const Shelf = struct {
     cursor_x: u16,
 };
 
-/// Shelf-packed R8 glyph atlas and O(1) lookup table.
+/// Shelf-packed R8 glyph atlas and O(1) lookup table. Pass the allocator
+/// used by `init` to all explicit growth and teardown operations.
 pub const GlyphCache = struct {
+    allocator: std.mem.Allocator,
     size: AtlasSize,
     pixels: []u8,
     shelves: std.ArrayList(Shelf) = .empty,
@@ -109,6 +111,7 @@ pub const GlyphCache = struct {
         const pixels = try allocator.alloc(u8, size.byteCount());
         @memset(pixels, 0);
         return .{
+            .allocator = allocator,
             .size = size,
             .pixels = pixels,
         };

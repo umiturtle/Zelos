@@ -10,6 +10,23 @@ pub const shaders = @import("zelos_shaders");
 pub const input = @import("zelos_input");
 pub const backend = @import("zelos_backend");
 
+pub const Font = text.Font;
+pub const FontError = text.FontError;
+pub const BBox = text.BBox;
+pub const HMetrics = text.HMetrics;
+pub const VMetrics = text.VMetrics;
+pub const Outline = text.Outline;
+pub const Point = text.Point;
+pub const RasterError = text.RasterError;
+pub const RasterScratch = text.RasterScratch;
+pub const RasterizedGlyph = text.RasterizedGlyph;
+pub const TextMeasurement = text.TextMeasurement;
+pub const PositionedGlyph = text.PositionedGlyph;
+pub const rasterize = text.rasterize;
+pub const rasterizeIntoCache = text.rasterizeIntoCache;
+pub const measureText = text.measureText;
+pub const shapeTextRun = text.shapeTextRun;
+
 pub const version = std.SemanticVersion{
     .major = 0,
     .minor = 2,
