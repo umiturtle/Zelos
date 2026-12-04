@@ -1,0 +1,36 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking
+        - breaking-change
+    - title: Features
+      labels:
+        - feat
+        - feature
+        - enhancement
+    - title: Bug Fixes
+      labels:
+        - fix
+        - bug
+        - bugfix
+    - title: Performance & Rendering
+      labels:
+        - perf
+        - performance
+        - rendering
+        - shaders
+        - gpu
+    - title: Documentation & Governance
+      labels:
+        - docs
+        - documentation
+        - ci
+        - gitflow
+        - release
+    - title: Other Changes
+      labels:
+        - "*"

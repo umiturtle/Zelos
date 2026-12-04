@@ -27,6 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -41,6 +42,8 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -o pipefail
           chmod +x ./zigw scripts/*.sh scripts/*.py
@@ -51,9 +54,22 @@ jobs:
             python3 scripts/check_boundaries.py src
             python3 scripts/check-docs.py
             bash scripts/gitflow.sh --self-test
+            bash scripts/release.sh --self-test
             if [[ "$EVENT_NAME" == "pull_request" ]]; then
               bash scripts/gitflow.sh --check-pr-base "$BASE_REF" "$HEAD_REF"
               bash scripts/gitflow.sh --check-pr-issue "$HEAD_REF"
+              bash scripts/gitflow.sh --check-release-version "$HEAD_REF"
+              if [[ "$BASE_REF" == "main" && ( "$HEAD_REF" == release/* || "$HEAD_REF" == hotfix/* ) ]]; then
+                git fetch --no-tags origin main
+                if ! git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+                  git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+                fi
+                if ! git merge-base --is-ancestor origin/main "$PR_HEAD_SHA"; then
+                  echo "ERROR: $HEAD_REF ($PR_HEAD_SHA) is behind origin/main; merge or rebase origin/main before targeting main" >&2
+                  exit 1
+                fi
+                echo "OK $HEAD_REF ($PR_HEAD_SHA) includes origin/main"
+              fi
             fi
             ./zigw fmt --check src/ build.zig build.zig.zon
             python3 scripts/arena_dispatch.py --dry-run
