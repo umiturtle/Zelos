@@ -43,12 +43,33 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends spirv-tools
-      - name: Run quality gate and full build/test matrix
+      - name: Run quality gate, full build/test matrix, and cross-target binary audit
         shell: bash
         run: |
           set -euo pipefail
           bash scripts/gate.sh
           ./zigw full-test
+          ./zigw build bench -Doptimize=ReleaseFast
+          ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=x86_64-linux --prefix /tmp/zelos-rel/linux-x86_64
+          ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=aarch64-linux --prefix /tmp/zelos-rel/linux-aarch64
+          ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=aarch64-macos --prefix /tmp/zelos-rel/macos-arm64
+          ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=x86_64-windows-gnu --prefix /tmp/zelos-rel/windows-x86_64
+          python3 scripts/check-binary-opt.py \
+            --artifact "zelos-bench-linux-x86_64:linux:/tmp/zelos-rel/linux-x86_64/bin/zelos_bench:524288" \
+            --artifact "zelos-bench-linux-aarch64:linux:/tmp/zelos-rel/linux-aarch64/bin/zelos_bench:524288" \
+            --artifact "zelos-bench-macos-arm64:macos:/tmp/zelos-rel/macos-arm64/bin/zelos_bench:524288" \
+            --artifact "zelos-bench-windows-x86_64:windows:/tmp/zelos-rel/windows-x86_64/bin/zelos_bench.exe:786432" \
+            --require-stripped --require-no-libc \
+            --markdown-out bench-audit.md
+          {
+            echo '### Binary Optimization Audit (`zelos_bench`, ReleaseSmall)'
+            cat bench-audit.md
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-audit
+          path: bench-audit.md
+          if-no-files-found: error
 
   publish:
     name: Package & Publish Release
@@ -68,11 +89,15 @@ jobs:
       - uses: ./.github/actions/setup-zig
         with:
           cache-key: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-audit
+          path: audit
       - name: Install SPIR-V validator
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends spirv-tools
-      - name: Package source archive, SPIR-V shaders, and checksums
+      - name: Package source archive, optimized SPIR-V shaders, and checksums
         id: pkg
         shell: bash
         env:
@@ -91,12 +116,14 @@ jobs:
               exit 1
               ;;
           esac
-          ./zigw build shaders
-          for spv in zig-out/shaders/*.spv; do
-            spirv-val --target-env vulkan1.2 "$spv"
-          done
+          ./zigw build shaders -Doptimize=ReleaseSmall -Dspirv-opt=true
+          python3 scripts/check-binary-opt.py \
+            --shader zig-out/shaders/ui_basic_vs.spv:12288 \
+            --shader zig-out/shaders/ui_basic_fs.spv:16384 \
+            --require-spirv-val \
+            --markdown-out audit/shader-audit.md
           tar -C zig-out/shaders -czf "dist/zelos-shaders-${VERSION}.tar.gz" ui_basic_vs.spv ui_basic_fs.spv
-          (cd dist && sha256sum "zelos-${VERSION}.tar.gz" "zelos-shaders-${VERSION}.tar.gz" > SHA256SUMS)
+          (cd dist && sha256sum "zelos-${VERSION}.tar.gz" "zelos-shaders-${VERSION}.tar.gz" > SHA256SUMS && sha256sum -c SHA256SUMS)
           {
             echo "version=${VERSION}"
             echo "hash=${HASH}"
@@ -139,8 +166,15 @@ jobs:
               f'    .hash = "{hash_val}",\n'
               "},\n"
               "```\n\n"
-              f"Prebuilt Vulkan 1.2 SPIR-V shaders (`ui_basic_vs.spv`, `ui_basic_fs.spv`) are attached in `zelos-shaders-{version}.tar.gz` alongside `SHA256SUMS`."
+              f"Prebuilt Vulkan 1.2 SPIR-V shaders (`ui_basic_vs.spv`, `ui_basic_fs.spv`, compiled with `ReleaseSmall` + `spirv-opt -Os`) are attached in `zelos-shaders-{version}.tar.gz` alongside `SHA256SUMS`."
           )
+          for title, rel in [
+              ("### SPIR-V Shader Audit", "audit/shader-audit.md"),
+              ("### Binary Optimization Audit (`zelos_bench`, `ReleaseSmall`)", "audit/bench-audit.md"),
+          ]:
+              p = pathlib.Path(rel)
+              if p.is_file() and p.read_text(encoding="utf-8").strip():
+                  parts.append(f"{title}\n\n{p.read_text(encoding='utf-8').strip()}")
           pathlib.Path("notes.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
           PY
           cat notes.md
