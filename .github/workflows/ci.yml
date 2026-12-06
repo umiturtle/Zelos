@@ -72,6 +72,7 @@ jobs:
               fi
             fi
             ./zigw fmt --check src/ build.zig build.zig.zon
+            python3 scripts/check-binary-opt.py --self-test
             python3 scripts/arena_dispatch.py --dry-run
           } 2>&1 | tee ci-output.log
       - uses: ./.github/actions/publish-summary
@@ -100,14 +101,24 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends spirv-tools mesa-vulkan-drivers xvfb
-      - name: Run Linux gate (including spirv-val), build matrix, and 120Hz bench
+      - name: Run Linux gate (including spirv-val), build matrix, binary audit, and 120Hz bench
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
           chmod +x ./zigw scripts/*.sh scripts/*.py
           : > ci-output.log
           {
-            bash scripts/gate.sh && ./zigw full-test && ./zigw build bench -Doptimize=ReleaseFast
+            bash scripts/gate.sh
+            ./zigw full-test
+            ./zigw build bench -Doptimize=ReleaseFast
+            ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=x86_64-linux --prefix /tmp/zelos-audit/linux-x86_64
+            ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=aarch64-macos --prefix /tmp/zelos-audit/macos-arm64
+            ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=x86_64-windows-gnu --prefix /tmp/zelos-audit/windows-x86_64
+            python3 scripts/check-binary-opt.py \
+              --artifact "zelos-bench-linux-x86_64:linux:/tmp/zelos-audit/linux-x86_64/bin/zelos_bench:524288" \
+              --artifact "zelos-bench-macos-arm64:macos:/tmp/zelos-audit/macos-arm64/bin/zelos_bench:524288" \
+              --artifact "zelos-bench-windows-x86_64:windows:/tmp/zelos-audit/windows-x86_64/bin/zelos_bench.exe:786432" \
+              --require-stripped --require-no-libc
           } 2>&1 | tee ci-output.log
       - uses: ./.github/actions/publish-summary
         if: always()

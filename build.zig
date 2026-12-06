@@ -4,6 +4,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const strip: ?bool = if (optimize == .small or optimize == .fast) true else null;
+    const unwind_tables: ?std.lang.UnwindTables = if (optimize == .small and target.result.os.tag != .windows) .none else null;
 
     const agora_dep = b.dependency("agora", .{ .target = target, .optimize = optimize });
     const agora_core = agora_dep.module("agora_core");
@@ -20,68 +21,69 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = unwind_tables,
         .link_libc = false,
         .imports = &.{
             .{ .name = "agora_core", .module = agora_core },
         },
     });
-    if (optimize == .small) scene_mod.unwind_tables = .none;
 
     const layout_mod = b.addModule("zelos_layout", .{
         .root_source_file = b.path("src/layout/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = unwind_tables,
         .link_libc = false,
         .imports = &.{
             .{ .name = "agora_core", .module = agora_core },
             .{ .name = "zelos_scene", .module = scene_mod },
         },
     });
-    if (optimize == .small) layout_mod.unwind_tables = .none;
 
     const input_mod = b.addModule("zelos_input", .{
         .root_source_file = b.path("src/input/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = unwind_tables,
         .link_libc = false,
         .imports = &.{
             .{ .name = "agora_core", .module = agora_core },
             .{ .name = "zelos_scene", .module = scene_mod },
         },
     });
-    if (optimize == .small) input_mod.unwind_tables = .none;
 
     const text_mod = b.addModule("zelos_text", .{
         .root_source_file = b.path("src/text/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = unwind_tables,
         .link_libc = false,
         .imports = &.{
             .{ .name = "agora_core", .module = agora_core },
         },
     });
-    if (optimize == .small) text_mod.unwind_tables = .none;
 
     const shaders_mod = b.addModule("zelos_shaders", .{
         .root_source_file = b.path("src/shaders/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = unwind_tables,
         .link_libc = false,
         .imports = &.{
             .{ .name = "agora_core", .module = agora_core },
         },
     });
-    if (optimize == .small) shaders_mod.unwind_tables = .none;
 
     const draw_mod = b.addModule("zelos_draw", .{
         .root_source_file = b.path("src/draw/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = unwind_tables,
         .link_libc = false,
         .imports = &.{
             .{ .name = "agora_core", .module = agora_core },
@@ -89,26 +91,26 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zelos_text", .module = text_mod },
         },
     });
-    if (optimize == .small) draw_mod.unwind_tables = .none;
 
     const backend_mod = b.addModule("zelos_backend", .{
         .root_source_file = b.path("src/backend/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = unwind_tables,
         .link_libc = false,
         .imports = &.{
             .{ .name = "agora_core", .module = agora_core },
             .{ .name = "zelos_draw", .module = draw_mod },
         },
     });
-    if (optimize == .small) backend_mod.unwind_tables = .none;
 
     const zelos_mod = b.addModule("zelos", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = unwind_tables,
         .link_libc = false,
         .imports = &.{
             .{ .name = "agora_core", .module = agora_core },
@@ -121,7 +123,6 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zelos_layout", .module = layout_mod },
         },
     });
-    if (optimize == .small) zelos_mod.unwind_tables = .none;
 
     const test_step = b.step("test", "Run Zelos module and integration tests");
     for ([_]*std.Build.Module{ scene_mod, layout_mod, input_mod, text_mod, draw_mod, shaders_mod, backend_mod, zelos_mod }) |mod| {
@@ -137,6 +138,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .strip = strip,
+            .unwind_tables = unwind_tables,
             .link_libc = false,
             .imports = &.{
                 .{ .name = "agora_core", .module = agora_core },
@@ -147,6 +149,12 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    applyReleaseLinkOpts(bench_exe, target, optimize);
+
+    const bench_bin_step = b.step("bench-bin", "Install zelos_bench without running it (for cross-target release checks)");
+    const install_bench = b.addInstallArtifact(bench_exe, .{});
+    bench_bin_step.dependOn(&install_bench.step);
+
     const bench_step = b.step("bench", "Run the SlotTree -> GlyphCache -> DrawList -> HeadlessBackend 120Hz benchmark");
     const bench_run = b.addRunArtifact(bench_exe);
     bench_run.has_side_effects = true;
@@ -154,6 +162,20 @@ pub fn build(b: *std.Build) void {
 
     // PureZig SPIR-V shaders. Zig 0.17.1 requires the self-hosted SPIR-V
     // backend here: `.use_llvm = false` never segfaults on spirv32-vulkan.
+    const spirv_opt_opt = b.option(
+        bool,
+        "spirv-opt",
+        "Run spirv-opt -Os on compiled SPIR-V shaders (default: auto for ReleaseSmall/ReleaseFast when available)",
+    );
+    const wants_spirv_opt = if (spirv_opt_opt) |forced| forced else (optimize == .small or optimize == .fast);
+    const spirv_opt_exe = if (wants_spirv_opt) b.findProgram(.{ .names = &.{"spirv-opt"} }) else null;
+    const use_spirv_opt = if (spirv_opt_opt) |forced| blk: {
+        if (forced and spirv_opt_exe == null) {
+            std.debug.panic("-Dspirv-opt=true requested, but spirv-opt was not found on PATH", .{});
+        }
+        break :blk forced;
+    } else (wants_spirv_opt and spirv_opt_exe != null);
+
     const shaders_step = b.step("shaders", "Compile PureZig SPIR-V shaders into zig-out/shaders");
     const spirv_target = b.resolveTargetQuery(.{
         .cpu_arch = .spirv32,
@@ -178,13 +200,36 @@ pub fn build(b: *std.Build) void {
             .root_module = shader_mod,
             .use_llvm = false,
         });
+        const shader_bin = if (use_spirv_opt) opt_blk: {
+            const opt_cmd = b.addSystemCommand(&.{ spirv_opt_exe.?, "-Os", "--target-env=vulkan1.2" });
+            opt_cmd.addFileArg(obj.getEmittedBin());
+            opt_cmd.addArg("-o");
+            break :opt_blk opt_cmd.addOutputFileArg(b.fmt("{s}.spv", .{spec.name}));
+        } else obj.getEmittedBin();
         const install = b.addInstallFileWithDir(
-            obj.getEmittedBin(),
+            shader_bin,
             .{ .custom = "shaders" },
             b.fmt("{s}.spv", .{spec.name}),
         );
         shaders_step.dependOn(&install.step);
         // `zig build` (the default install step) also emits every shader.
         b.getInstallStep().dependOn(&install.step);
+    }
+}
+
+fn applyReleaseLinkOpts(
+    compile: *std.Build.Step.Compile,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+) void {
+    if (optimize != .small and optimize != .fast) return;
+    const os_tag = target.result.os.tag;
+    compile.link_function_sections = true;
+    compile.link_data_sections = true;
+    compile.link_gc_sections = true;
+    if (os_tag != .freestanding) compile.discard_local_symbols = true;
+    if (os_tag == .macos) compile.dead_strip_dylibs = true;
+    if (optimize == .small and os_tag == .linux and compile.root_module.link_libc != true) {
+        compile.lto = .full;
     }
 }

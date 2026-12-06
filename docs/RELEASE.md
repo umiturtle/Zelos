@@ -61,8 +61,8 @@ bash scripts/release.sh --tag 0.3.0
 
 Pushing `v*` triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which:
 
-1. **verify**: runs `--check-tag`, checks `HEAD` is an ancestor of `origin/main`, installs `spirv-tools`, and runs `bash scripts/gate.sh && ./zigw full-test`.
-2. **publish**: builds `dist/zelos-<version>.tar.gz`, computes its `zig fetch` hash, compiles and `spirv-val` checks `ui_basic_vs.spv` / `ui_basic_fs.spv` into `dist/zelos-shaders-<version>.tar.gz`, writes `dist/SHA256SUMS`, generates release notes from [`CHANGELOG.md`](../CHANGELOG.md) + `.zelos = .{ .url = ..., .hash = ... }`, and creates the GitHub Release (`--notes-file notes.md --generate-notes` with [`.github/release.yml`](../.github/release.yml) categories, plus `--prerelease` when applicable).
+1. **verify**: runs `--check-tag`, checks `HEAD` is an ancestor of `origin/main`, installs `spirv-tools`, runs `bash scripts/gate.sh && ./zigw full-test && ./zigw build bench -Doptimize=ReleaseFast`, and audits cross-compiled Linux/macOS/Windows `zelos_bench` binaries via [`scripts/check-binary-opt.py`](../scripts/check-binary-opt.py).
+2. **publish**: builds `dist/zelos-<version>.tar.gz`, computes its `zig fetch` hash, compiles size-optimized Vulkan 1.2 SPIR-V shaders (`./zigw build shaders -Doptimize=ReleaseSmall -Dspirv-opt=true`), validates and size-audits them into `dist/zelos-shaders-<version>.tar.gz`, verifies `dist/SHA256SUMS`, embeds the shader/binary audit tables alongside [`CHANGELOG.md`](../CHANGELOG.md) + `.zelos = .{ .url = ..., .hash = ... }`, and creates the GitHub Release (`--notes-file notes.md --generate-notes` with [`.github/release.yml`](../.github/release.yml) categories, plus `--prerelease` when applicable).
 3. **back-merge**: opens a `main -> develop` PR if `origin/main` is not yet an ancestor of `origin/develop`.
 
 ### 4. Back-Merge (`main` -> `develop`)
